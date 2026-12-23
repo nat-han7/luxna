@@ -1,0 +1,50 @@
+name: Luxna regression
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local-only
+      PGDATABASE: postgres
+      LUXNA_TEST_DATABASE: disposable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - name: Install runtime and browser
+        run: |
+          python -m pip install -r requirements.txt playwright
+          python -m pip check
+          python -m playwright install --with-deps chromium
+      - name: Migrate a disposable legacy database and run checks
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/schema.sql -f tests/fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/202612230001_luxna.sql -f tests/check_migration.sql
+          curl --fail --location --silent --show-error https://github.com/PostgREST/postgrest/releases/download/v13.0.7/postgrest-v13.0.7-linux-static-x86-64.tar.xz -o pgr.tar.xz
+          echo "4153f81ccc40e7b735edc89cd84b49da25ba27eb37d57c7f6a82c9005a0b762b  pgr.tar.xz" | sha256sum -c -
+          tar -xf pgr.tar.xz
+          export PGRST_DB_URI=postgres://postgres:local-only@127.0.0.1:5432/postgres
+          export PGRST_DB_ANON_ROLE=service_role PGRST_SERVER_HOST=127.0.0.1 PGRST_SERVER_PORT=55440
+          ./postgrest &
+          curl --retry 10 --retry-connrefused --retry-delay 1 --fail -sS 'http://127.0.0.1:55440/journal_entry?select=id' >/dev/null
+          python -m unittest discover -v
+          node --check static/js/index.js
+          node tests/sw.cjs
+          python -m tests.browser
