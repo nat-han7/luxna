@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="de" data-theme="light">
 <head>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Unser Memorybook{% endblock %}</title>
@@ -16,6 +17,7 @@
     {% block extra_head %}{% endblock %}
 </head>
 <body>
+    {% for note in get_flashed_messages() %}<p role="status">{{ note }}</p>{% endfor %}
 
     {% if session.get('logged_in') %}
     <header class="site-header">
@@ -38,7 +40,9 @@
                     <i class="fa-regular fa-bell"></i>
                     <span class="push-dot" style="display: none; position: absolute; top: -2px; right: -2px; width: 8px; height: 8px; background-color: var(--accent); border-radius: 50%;"></span>
                 </button>
-                <button id="theme-toggle-btn" style="background:none; border:none; font-size:1.2rem; cursor:pointer; color:var(--text-main);">
+                <form action="/logout" method="post" id="logout-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="logout" title="Abmelden" aria-label="Abmelden"><i class="fa-solid fa-arrow-right-from-bracket"></i></button></form>
+                <button aria-label="Farbschema wechseln" id="theme-toggle-btn" style="background:none; border:none; font-size:1.2rem; cursor:pointer; color:var(--text-main);">
                     <i class="fa-solid fa-moon"></i>
                 </button>
             </div>
@@ -62,6 +66,7 @@
                 <button class="close-modal-btn" id="close-modal-btn">&times;</button>
             </div>
             <form action="/add_entry" method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="form-group">
                     <label for="title">Was haben wir Schönes gemacht?</label>
                     <input type="text" id="title" name="title" class="form-control" placeholder="Unser spontaner Roadtrip nach..." required>
@@ -114,6 +119,7 @@
                 <button class="close-modal-btn" id="close-edit-btn">&times;</button>
             </div>
             <form id="edit-form" method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="form-group">
                     <label for="title">Was haben wir Schönes gemacht?</label>
                     <input type="text" id="edit-title" name="title" class="form-control" required>
@@ -259,7 +265,7 @@
     </script>
     
     {% if session.get('logged_in') %}
-    <script src="{{ url_for('static', filename='js/index.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/index.js', v='2') }}"></script>
     {% endif %}
     
     {% block scripts %}{% endblock %}

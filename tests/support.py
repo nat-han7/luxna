@@ -52,5 +52,6 @@ def client(user="nathan", reset=True):
     c = main.app.test_client()
     if user:
         with c.session_transaction() as s:
-            s.update(user=user,logged_in=True)
+            s.update(user=user,logged_in=True,csrf="test")
+        c.environ_base["HTTP_X_CSRF_TOKEN"]="test"
     return c

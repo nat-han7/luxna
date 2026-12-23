@@ -102,6 +102,7 @@
         {% endif %}
 
         <form method="POST">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label for="password">Admin-Passwort</label>
             <input
                 type="password"

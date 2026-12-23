@@ -196,12 +196,14 @@
     </style>
 </head>
 <body>
+    {% for note in get_flashed_messages() %}<p role="status">{{ note }}</p>{% endfor %}
     <div class="admin-shell">
         <div class="admin-topbar">
             <h1><i class="fa-solid fa-user-shield"></i> Admin Panel <span class="admin-badge">sudo</span></h1>
             <div class="admin-topbar-links">
                 <a href="/"><i class="fa-solid fa-house"></i> Zur normalen Seite</a>
-                <a href="/logout"><i class="fa-solid fa-arrow-right-from-bracket"></i> Abmelden</a>
+                <form action="/logout" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn">Abmelden</button></form>
             </div>
         </div>
 
@@ -232,12 +234,13 @@
             </span>
 
             <form class="admin-form" method="POST" action="{{ url_for('admin_maintenance_toggle') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="toggle-row">
                     <input type="checkbox" id="enabled" name="enabled" {{ 'checked' if maintenance_enabled else '' }}>
                     <label for="enabled">Wartungsmodus aktivieren</label>
                 </div>
                 <label for="message">Nachricht für Besucher</label>
-                <textarea id="message" name="message" rows="3">{{ maintenance_message }}</textarea>
+                <textarea id="message" maxlength="500" name="message" rows="3">{{ maintenance_message }}</textarea>
                 <button type="submit" class="btn btn-primary">
                     Speichern <i class="fa-solid fa-check"></i>
                 </button>
@@ -250,12 +253,16 @@
             <div class="danger-actions">
                 <form method="POST" action="{{ url_for('admin_clear_chat') }}"
                       onsubmit="return confirm('Wirklich ALLE Chat-Nachrichten unwiderruflich löschen?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <label>Admin-Passwort <input type="password" name="confirmation" required autocomplete="current-password"></label>
                     <button type="submit" class="btn btn-danger">
                         Chat-Verlauf löschen <i class="fa-solid fa-trash"></i>
                     </button>
                 </form>
                 <form method="POST" action="{{ url_for('admin_clear_push') }}"
-                      onsubmit="return confirm('Wirklich ALLE Push-Abos entfernen? Beide Geräte müssten sich neu registrieren.');">
+                      onsubmit="return confirm('Wirklich ALLE Push-Abos entfernen? Aktive Geräte können sich beim nächsten Besuch wieder anmelden.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <label>Admin-Passwort <input type="password" name="confirmation" required autocomplete="current-password"></label>
                     <button type="submit" class="btn btn-danger">
                         Alle Push-Abos entfernen <i class="fa-solid fa-bell-slash"></i>
                     </button>

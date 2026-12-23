@@ -75,6 +75,7 @@
             {% endif %}
 
             <form method="POST" style="text-align: left;">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             
                 <div class="form-group">
                     <label for="user" style="color: var(--text-muted); font-size:0.85rem;">Wer bist du?</label>

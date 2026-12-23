@@ -1,3 +1,5 @@
+import secrets
+from flask import flash
 from werkzeug.exceptions import HTTPException
 from datetime import timezone
 from zoneinfo import ZoneInfo
@@ -105,85 +107,90 @@ def is_logged_in():
 
 
 def is_admin():
-    # Doppelt geprüft: sowohl das Admin-Flag als auch dass es wirklich Nathans
-    # Session ist (falls sich jemals jemand anderes als "nathan" einloggen könnte).
-    return bool(session.get("is_admin")) and session.get("user") == "nathan"
+    return (is_logged_in() and session.get("user")=="nathan"
+            and session.get("admin_until",0)>time.time())
 
 
 def admin_required(view):
-    """
-    Schützt Admin-Routen. Ohne gültige Admin-Session gibt es einen 404 -
-    absichtlich KEIN 401/403, damit die Existenz des Panels nach außen nicht
-    erkennbar ist (sieht aus wie jede andere nicht existierende Seite).
-    """
     @wraps(view)
-    def wrapped(*args, **kwargs):
+    def checked(*args,**kwargs):
         if not is_admin():
             abort(404)
-        return view(*args, **kwargs)
-    return wrapped
+        return view(*args,**kwargs)
+    return checked
 
 
-# ---------------------------------------------------------------------------
-# Wartungsmodus - Zustand liegt in Supabase (app_settings), damit er Neustarts
-# der App übersteht. Tabelle muss einmalig angelegt werden, siehe README-Hinweis.
-# ---------------------------------------------------------------------------
-DEFAULT_MAINTENANCE_MESSAGE = "Wir sind gerade kurz mit Wartungsarbeiten beschäftigt. Schau gleich nochmal vorbei! 💕"
+def csrf_token():
+    if "csrf" not in session:
+        session["csrf"]=secrets.token_urlsafe(32)
+    return session["csrf"]
 
 
-def get_maintenance_state():
-    """Liest (enabled, message) in einem Rutsch aus app_settings."""
-    enabled = False
-    message = DEFAULT_MAINTENANCE_MESSAGE
+app.jinja_env.globals["csrf_token"]=csrf_token
+app.config["SESSION_REFRESH_EACH_REQUEST"]=False
+DEFAULT_MAINTENANCE_MESSAGE="Wir sind gerade kurz mit Wartungsarbeiten beschäftigt. Schau gleich nochmal vorbei! 💕"
+_maintenance=None
+
+
+def get_maintenance_state(fresh=False):
+    global _maintenance
+    if not fresh and _maintenance and _maintenance[0]>time.monotonic():
+        return _maintenance[1]
     try:
-        res = (
-            supabase.table("app_settings")
-            .select("key, value")
-            .in_("key", ["maintenance_mode", "maintenance_message"])
-            .execute()
-        )
-        data = {row["key"]: row["value"] for row in (res.data or [])}
-        enabled = data.get("maintenance_mode") == "true"
-        if data.get("maintenance_message"):
-            message = data["maintenance_message"]
-    except Exception as e:
-        # Falls die Tabelle fehlt oder Supabase kurz nicht erreichbar ist:
-        # sicherheitshalber NICHT die ganze Seite blockieren.
-        print(f"Failed to read maintenance state: {e}")
-        app.logger.error(f"Failed to read maintenance state: {e}")
-    print(f"Maintenance mode: {'enabled' if enabled else 'disabled'}, message: {message}")
-    return enabled, message
-
-
-def set_maintenance_state(enabled, message):
-    supabase.table("app_settings").upsert({
-        "key": "maintenance_mode",
-        "value": "true" if enabled else "false",
-    }).execute()
-    supabase.table("app_settings").upsert({
-        "key": "maintenance_message",
-        "value": message or DEFAULT_MAINTENANCE_MESSAGE,
-    }).execute()
-
-
-MAINTENANCE_EXEMPT_PREFIXES = ("/admin", "/static", "/ping", "/sw.js")
+        rows=(supabase.table("app_settings").select("key,value")
+              .in_("key",["maintenance_mode","maintenance_message"]).execute().data)
+    except Exception:
+        app.logger.error("Maintenance state unavailable")
+        abort(503)
+    values={r["key"]:r["value"] for r in rows}
+    state=(values.get("maintenance_mode")=="true", values.get("maintenance_message") or DEFAULT_MAINTENANCE_MESSAGE)
+    _maintenance=(time.monotonic()+5,state)
+    return state
 
 
 @app.before_request
-def maintenance_gate():
-    print(f"Checking maintenance mode for path: {request.path}")
-    # Admin (Nathan, eingeloggt im Panel) umgeht den Wartungsmodus immer -
-    # das ist das "sudo" für den Rest der Seite.
-    if is_admin():
-        print("Admin user detected, bypassing maintenance mode.")
+def guard():
+    if request.method not in ("GET","HEAD","OPTIONS"):
+        token=request.headers.get("X-CSRF-Token") or request.form.get("csrf_token","")
+        if not session.get("csrf") or not secrets.compare_digest(token.encode(),session["csrf"].encode()):
+            abort(403)
+    if request.endpoint in ("static","ping","serve_sw","logout") or request.path.startswith("/admin") or is_admin():
         return
-    if request.path.startswith(MAINTENANCE_EXEMPT_PREFIXES):
-        return
-
-    enabled, message = get_maintenance_state()
+    enabled,message=get_maintenance_state()
     if enabled:
-        print(f"Maintenance mode active. Showing maintenance page with message: {message}")
-        return render_template("maintenance.html", message=message), 503
+        if is_api():
+            return jsonify(error="Wartungsarbeiten",detail=message),503
+        return render_template("maintenance.html",message=message),503
+
+
+def is_api():
+    return request.path.startswith(("/api/","/add_entry","/edit_entry/","/delete_entry/"))
+
+
+@app.after_request
+def protect_private_data(response):
+    if request.endpoint not in ("static","ping"):
+        response.headers["Cache-Control"]="private, no-store"
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["Referrer-Policy"]="no-referrer"
+    response.headers["X-Frame-Options"]="DENY"
+    return response
+
+
+def begin_session(user,admin=False):
+    session.clear()
+    session.update(user=user,logged_in=True)
+    session.permanent=True
+    if admin:
+        session["admin_until"]=time.time()+900
+
+
+def login_target():
+    if request.args.get("next")=="chat":
+        return url_for("chat")
+    if request.args.get("next")=="gallery":
+        return url_for("gallery",id=number("id"))
+    return url_for("index")
 
 
 def schedule():
@@ -221,26 +228,27 @@ def login():
         valid_luisa = user == "luisa" and check_password_hash(LU_LOGIN_PASSWORD_HASH, password)
 
         if valid_nathan or valid_luisa:
-            session["logged_in"] = True
-            session["user"] = user
-            session.permanent = True
-            return redirect(url_for("index"))
+            begin_session(user)
+            return redirect(login_target())
         else:
             return render_template("login.html", error="Ungültige Anmeldedaten. Bitte versuche es erneut.")
     return render_template("login.html")
 
 
-@app.route("/logout")
+@app.post("/logout")
 def logout():
+    user=session.get("user")
+    device=session.get("device")
     session.clear()
+    if user and device:
+        try:
+            supabase.table("push_subscriptions").delete().eq("user",user).eq("id",device).execute()
+        except Exception:
+            app.logger.warning("Device unlink failed at logout")
+            flash("Abgemeldet. Bitte prüfe die Push-Berechtigung in den Geräteeinstellungen.")
     return redirect(url_for("login"))
 
 
-# ---------------------------------------------------------------------------
-# Admin-Bereich (nur Nathan). /admin/login ist die einzige Tür rein; jede
-# andere /admin*-Route gibt ohne gültige Admin-Session einen 404 zurück statt
-# auf den Login umzuleiten, damit das Panel nach außen nicht sichtbar ist.
-# ---------------------------------------------------------------------------
 @app.route("/admin/login", methods=["GET", "POST"])
 @limiter.limit("5 per 15 minutes", methods=["POST"])
 def admin_login():
@@ -251,10 +259,7 @@ def admin_login():
         password = request.form.get("password", "")
 
         if check_password_hash(ADMIN_PASSWORD_HASH, password):
-            session["logged_in"] = True
-            session["user"] = "nathan"
-            session["is_admin"] = True
-            session.permanent = True
+            begin_session("nathan",admin=True)
             return redirect(url_for("admin_panel"))
         else:
             return render_template("admin_login.html", error="Falsches Admin-Passwort.")
@@ -262,69 +267,59 @@ def admin_login():
 
 
 def get_admin_stats():
-    stats = {"entries": 0, "chat_messages": 0, "push_subscriptions": 0}
-    try:
-        res = supabase.table("journal_entry").select("id", count="exact").execute()
-        stats["entries"] = res.count or 0
-    except Exception as e:
-        app.logger.error(f"Admin stats: failed to count entries: {e}")
-    try:
-        res = supabase.table("chat_messages").select("id", count="exact").execute()
-        stats["chat_messages"] = res.count or 0
-    except Exception as e:
-        app.logger.error(f"Admin stats: failed to count chat messages: {e}")
-    try:
-        res = supabase.table("push_subscriptions").select("id", count="exact").execute()
-        stats["push_subscriptions"] = res.count or 0
-    except Exception as e:
-        app.logger.error(f"Admin stats: failed to count push subscriptions: {e}")
+    stats={}
+    for name,table in [("entries","journal_entry"),("chat_messages","chat_messages"),("push_subscriptions","push_subscriptions")]:
+        try:
+            stats[name]=supabase.table(table).select("id",count="exact",head=True).execute().count
+        except Exception:
+            stats[name]="–"
+            app.logger.warning("Admin count unavailable")
     return stats
 
 
-@app.route("/admin")
+@app.get("/admin")
 @admin_required
 def admin_panel():
-    maintenance_enabled, maintenance_message = get_maintenance_state()
-    return render_template(
-        "admin.html",
-        stats=get_admin_stats(),
-        maintenance_enabled=maintenance_enabled,
-        maintenance_message=maintenance_message,
-    )
+    enabled,message=get_maintenance_state(fresh=True)
+    return render_template("admin.html",stats=get_admin_stats(),maintenance_enabled=enabled,maintenance_message=message)
 
 
-@app.route("/admin/maintenance/toggle", methods=["POST"])
+@app.post("/admin/maintenance/toggle")
 @admin_required
 def admin_maintenance_toggle():
-    enabled = request.form.get("enabled") == "on"
-    message = request.form.get("message", "").strip()
-    try:
-        set_maintenance_state(enabled, message)
-    except Exception as e:
-        app.logger.error(f"Failed to update maintenance state: {e}")
+    global _maintenance
+    message=request.form.get("message","").strip() or DEFAULT_MAINTENANCE_MESSAGE
+    if len(message)>500:
+        abort(400)
+    supabase.table("app_settings").upsert([
+        {"key":"maintenance_mode","value":"true" if request.form.get("enabled")=="on" else "false"},
+        {"key":"maintenance_message","value":message}
+    ]).execute()
+    _maintenance=None
+    flash("Wartungseinstellungen gespeichert.")
     return redirect(url_for("admin_panel"))
 
 
-@app.route("/admin/chat/clear", methods=["POST"])
+def clear_table(table):
+    if not check_password_hash(ADMIN_PASSWORD_HASH,request.form.get("confirmation","")):
+        abort(403)
+    result=supabase.table(table).delete(count="exact").not_.is_("id","null").execute()
+    flash(f"{result.count} Datensätze entfernt.")
+    return redirect(url_for("admin_panel"))
+
+
+@app.post("/admin/chat/clear")
 @admin_required
+@limiter.limit("5 per 15 minutes")
 def admin_clear_chat():
-    try:
-        # Supabase verlangt für DELETE einen Filter - "id größer als 0" trifft
-        # (bei einer normalen auto-increment ID-Spalte) auf alle Zeilen zu.
-        supabase.table("chat_messages").delete().gt("id", 0).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to clear chat messages: {e}")
-    return redirect(url_for("admin_panel"))
+    return clear_table("chat_messages")
 
 
-@app.route("/admin/push/clear", methods=["POST"])
+@app.post("/admin/push/clear")
 @admin_required
+@limiter.limit("5 per 15 minutes")
 def admin_clear_push():
-    try:
-        supabase.table("push_subscriptions").delete().gt("id", 0).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to clear push subscriptions: {e}")
-    return redirect(url_for("admin_panel"))
+    return clear_table("push_subscriptions")
 
 
 def compute_highlight_score(entry: dict, seed_date: date) -> float:
@@ -470,14 +465,14 @@ def index():
 @app.route("/gallery")
 def gallery():
     if not is_logged_in():
-        return redirect(url_for("login"))
+        return redirect(url_for("login",next="gallery",id=number("id")))
     return render_template("gallery.html")
 
 
 @app.route("/chat")
 def chat():
     if not is_logged_in():
-        return redirect(url_for("login"))
+        return redirect(url_for("login",next="chat"))
 
     return render_template(
         "chat.html",
@@ -1042,6 +1037,7 @@ ERROR_MESSAGES = {
     401: ("Nicht angemeldet", "Bitte melde dich zuerst an, um diese Seite zu sehen."),
     403: ("Kein Zutritt", "Du hast leider keinen Zugriff auf diesen Bereich."),
     404: ("Seite nicht gefunden", "Diese Erinnerung scheint es nicht (mehr) zu geben."),
+    405: ("Methode nicht erlaubt","Bitte lade die Seite neu."),
     409: ("Eintrag wurde geändert", "Bitte kopiere deinen Entwurf und lade den Eintrag neu."),
     413: ("Datei zu groß", "Das hochgeladene Foto ist leider größer als die erlaubten 16 MB. Bitte verkleinere es und versuche es erneut."),
     429: ("Zu viele Versuche", "Bitte warte einen Moment, bevor du es erneut versuchst."),
@@ -1054,7 +1050,7 @@ def handle_error(code):
     """Renders error.html for normal requests, JSON for /api/ requests."""
     title, desc = ERROR_MESSAGES.get(code, ("Unbekannter Fehler", "Etwas ist schiefgelaufen."))
 
-    if request.path.startswith(("/api/", "/add_entry", "/edit_entry/", "/delete_entry/")):
+    if is_api():
         return jsonify({"error": title, "detail": desc}), code
 
     return (
@@ -1070,6 +1066,8 @@ def handle_error(code):
 
 @app.errorhandler(400)
 def bad_request(e):
+    if is_api() and e.description != HTTPException.description and e.description.startswith(("Das Foto","Dieses Foto","Bitte wähle")):
+        return jsonify(error=e.description),400
     return handle_error(400)
 
 
@@ -1113,10 +1111,13 @@ def service_unavailable(e):
 def unhandled_exception(e):
     """Catch-all for anything not explicitly handled above, so users never see a raw traceback."""
     if isinstance(e, HTTPException):
-        return handle_error(e.code)
+        response = app.make_response(handle_error(e.code))
+        if e.code==405:
+            response.headers["Allow"]=", ".join(e.valid_methods or [])
+        return response
     app.logger.error("Request failed (%s)", type(e).__name__)
     return handle_error(500)
 
 
 if __name__ == "__main__":
-    app.run(debug=True, host="0.0.0.0")
+    app.run(debug=False,host="127.0.0.1")
