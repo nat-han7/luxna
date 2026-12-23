@@ -1,3 +1,8 @@
+from werkzeug.exceptions import HTTPException
+from datetime import timezone
+from zoneinfo import ZoneInfo
+from postgrest.exceptions import APIError
+from utils import media
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, abort
 import os
 import base64
@@ -75,8 +80,6 @@ supabase: Client = create_client(
 )
 STORAGE_BUCKET = os.environ.get("SUPABASE_BUCKET", "images")
 
-ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "heic"}
-
 # ---------------------------------------------------------------------------
 # Rate limiting (v.a. gegen Brute-Force auf /login)
 # ---------------------------------------------------------------------------
@@ -88,8 +91,13 @@ limiter = Limiter(
 )
 
 
-def allowed_file(filename):
-    return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+def member(view):
+    @wraps(view)
+    def checked(*args,**kwargs):
+        if not is_logged_in() or session.get("user") not in ("nathan","luisa"):
+            abort(401)
+        return view(*args,**kwargs)
+    return checked
 
 
 def is_logged_in():
@@ -178,6 +186,10 @@ def maintenance_gate():
         return render_template("maintenance.html", message=message), 503
 
 
+def schedule():
+    pass
+
+
 @app.context_processor
 def inject_push_config():
     return {"vapid_public_key": VAPID_PUBLIC_KEY}
@@ -189,65 +201,6 @@ def keep_session_alive():
         session.permanent = True
         session.modified = True
 
-
-def process_and_upload_image(file):
-    """
-    Sanitizes and processes an image upload, converts HEIC to JPG,
-    generates a tiny base64 LQIP, and uploads the final JPEG straight
-    to Supabase Storage (no local filesystem involved).
-
-    Returns (public_url, storage_path, lqip_str).
-    """
-    original_name = file.filename
-    is_heic = original_name.rsplit(".", 1)[1].lower() == "heic"
-    ext = "jpg" if is_heic else original_name.rsplit(".", 1)[1].lower()
-
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    unique_name = f"{timestamp}_{uuid.uuid4().hex[:8]}.{ext}"
-
-    lqip_str = None
-    try:
-        img = Image.open(file.stream)
-
-        # Encode the primary image as an optimized JPEG in memory
-        main_buffer = BytesIO()
-        img.convert("RGB").save(main_buffer, "JPEG", quality=85)
-        main_bytes = main_buffer.getvalue()
-
-        # Generate Low Quality Image Placeholder (LQIP)
-        lqip_img = img.copy()
-        lqip_img.thumbnail((20, 20))
-        lqip_buffer = BytesIO()
-        lqip_img.convert("RGB").save(lqip_buffer, format="JPEG", quality=20)
-        lqip_str = "data:image/jpeg;base64," + base64.b64encode(
-            lqip_buffer.getvalue()
-        ).decode("utf-8")
-    except Exception as e:
-        # Sicherheitsfix: Wenn Pillow die Datei nicht als echtes Bild lesen kann,
-        # NICHT mehr ungeprüft hochladen (vorher: raw bytes mit "image/jpeg"-Header
-        # in den Storage geschoben, obwohl der Inhalt gar kein validiertes Bild war).
-        # Stattdessen Upload sauber abbrechen, Aufrufer muss das behandeln.
-        app.logger.error(f"Image processing failed, rejecting upload. Error: {e}")
-        return None, None, None
-
-    storage_path = unique_name
-    supabase.storage.from_(STORAGE_BUCKET).upload(
-        storage_path,
-        main_bytes,
-        {"content-type": "image/jpeg"},
-    )
-    public_url = supabase.storage.from_(STORAGE_BUCKET).get_public_url(storage_path)
-
-    return public_url, storage_path, lqip_str
-
-
-def delete_image_from_storage(storage_path):
-    if not storage_path:
-        return
-    try:
-        supabase.storage.from_(STORAGE_BUCKET).remove([storage_path])
-    except Exception as e:
-        app.logger.error(f"Error removing image from storage: {e}")
 
 @app.route("/sw.js")
 def serve_sw():
@@ -400,7 +353,7 @@ def compute_highlight_score(entry: dict, seed_date: date) -> float:
     elif length > 1200:
         score += 5
 
-    if entry.get("image_url"):
+    if entry.get("storage_path"):
         score += 12
 
     # --- Datums-Signale ---
@@ -431,66 +384,80 @@ def compute_highlight_score(entry: dict, seed_date: date) -> float:
     return score
 
 
-@app.route("/api/entries")
+ENTRY_COLUMNS = "id,title,text,date,storage_path,img_placeholder_str,created_by,version"
+APP_ZONE = ZoneInfo(os.getenv("APP_TIMEZONE","Europe/Berlin"))
+
+
+def number(name, default=None, maximum=2**63-1):
+    raw=request.args.get(name)
+    if raw is None:
+        return default
+    if not raw.isascii() or not raw.isdigit() or len(raw)>19 or not 1<=int(raw)<=maximum:
+        abort(400)
+    return int(raw)
+
+
+def display_entry(entry):
+    path=entry.pop("storage_path",None)
+    entry["image_url"]=url_for("photo",entry_id=entry["id"],v=entry["version"]) if path else None
+    entry["time_ago"]=time_ago(entry["date"],today=datetime.now(APP_ZONE).date())
+    return entry
+
+
+def entry_by_id(entry_id, columns=ENTRY_COLUMNS):
+    rows=supabase.table("journal_entry").select(columns).eq("id",entry_id).execute().data
+    if not rows:
+        abort(404)
+    return rows[0]
+
+
+@app.get("/api/entries/<int:entry_id>")
+@member
+def entry_detail(entry_id):
+    return jsonify(entry=display_entry(entry_by_id(entry_id)))
+
+
+@app.get("/api/entries/<int:entry_id>/photo")
+@member
+def photo(entry_id):
+    path=entry_by_id(entry_id,"storage_path")["storage_path"]
+    if not path:
+        abort(404)
+    signed=supabase.storage.from_(STORAGE_BUCKET).create_signed_url(path,120)
+    if not signed.get("signedURL"):
+        abort(503)
+    return redirect(signed["signedURL"])
+
+
+@app.get("/api/entries")
+@member
 def get_entries():
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    limit = request.args.get("limit", type=int)
-    sort = request.args.get("sort", "newest")  # newest, oldest, highlights
-    search = request.args.get("search", "")
-
-    SORT_COLUMN = "date"
-
-    try:
-        query = supabase.table("journal_entry").select("*")
-
-        if search:
-            safe_search = (
-                search.replace("\\", "\\\\")
-                      .replace(",", "\\,")
-                      .replace("(", "\\(")
-                      .replace(")", "\\)")
-                      .replace("%", "\\%")
-                      .replace("_", "\\_")
-            )
-            query = query.or_(f"title.ilike.%{safe_search}%,text.ilike.%{safe_search}%")
-
-        if sort == "highlights":
-            query = query.order(SORT_COLUMN, desc=True)
-        elif sort == "oldest":
-            query = query.order(SORT_COLUMN, desc=False)
-            if limit:
-                query = query.limit(limit)
-        else:  # newest (default)
-            query = query.order(SORT_COLUMN, desc=True)
-            if limit:
-                query = query.limit(limit)
-
-        response = query.execute()
-        entries_list = response.data
-
-        if sort == "highlights":
-            seed_date = date.today()
-            for entry in entries_list:
-                entry["_highlight_score"] = compute_highlight_score(entry, seed_date)
-            entries_list.sort(key=lambda e: e["_highlight_score"], reverse=True)
-            for entry in entries_list:
-                del entry["_highlight_score"]
-            if limit:
-                entries_list = entries_list[:limit]
-
-        for entry in entries_list:
-            if entry.get("date"):
-                entry["time_ago"] = time_ago(entry["date"])
-            else:
-                entry["time_ago"] = ""
-
-    except Exception as e:
-        app.logger.error(f"Database fetch failed: {e}")
-        return jsonify({"error": "Fehler beim Laden der Erinnerungen"}), 500
-
-    return jsonify({"entries": entries_list})
+    sort=request.args.get("sort","newest")
+    limit=number("limit",3 if sort=="highlights" else 30,100)
+    page=number("page",1,100000)
+    term=request.args.get("search","").strip()
+    if sort not in ("newest","oldest","highlights") or len(term)>150:
+        abort(400)
+    if sort=="highlights":
+        # Score all pages in stable order, retaining only the top k.
+        seed=datetime.now(APP_ZONE).date()
+        top=[]
+        previous=None
+        while True:
+            q=supabase.table("journal_entry").select(ENTRY_COLUMNS).order("id").limit(100)
+            if previous is not None:
+                q=q.gt("id",previous)
+            rows=q.execute().data
+            top=sorted(top+rows,key=lambda e:compute_highlight_score(e,seed),reverse=True)[:limit]
+            if len(rows)<100:
+                break
+            previous=rows[-1]["id"]
+        return jsonify(entries=list(map(display_entry,top)),more=False)
+    desc=sort=="newest"
+    start=(page-1)*limit
+    rows=(supabase.rpc("luxna_search",{"term":term}).select(ENTRY_COLUMNS)
+        .order("date",desc=desc).order("id",desc=desc).range(start,start+limit).execute().data)
+    return jsonify(entries=list(map(display_entry,rows[:limit])),more=len(rows)>limit)
 
 
 @app.route("/")
@@ -755,131 +722,101 @@ def send_chat_message():
         return jsonify({"error": "Database error"}), 500
 
 
-@app.route("/add_entry", methods=["POST"])
+def request_id(raw):
+    try:
+        return str(uuid.UUID(str(raw)))
+    except ValueError:
+        abort(400)
+
+
+def required_text(value,maximum):
+    if not isinstance(value,str) or not value.strip() or len(value)>maximum or "\0" in value:
+        abort(400)
+    return value.strip()
+
+
+def check_version():
+    version=request.form.get("version") or request.headers.get("If-Match","").strip('"')
+    if not re.fullmatch(r"[1-9][0-9]{0,8}",version):
+        abort(400)
+    return int(version)
+
+
+def entry_fields(create):
+    day=request.form.get("date","")
+    try:
+        if date.fromisoformat(day).isoformat()!=day:
+            abort(400)
+    except ValueError:
+        abort(400)
+    fields=dict(title=required_text(request.form.get("title"),200),
+                text=required_text(request.form.get("text"),20000),date=day)
+    file=request.files.get("media")
+    if file and file.filename:
+        fields.update(media.upload(supabase,STORAGE_BUCKET,file))
+    elif create:
+        abort(400,description="Bitte wähle ein Foto.")
+    return fields
+
+
+def insert_once(table,fields,key,actor):
+    # A repeated action cannot enqueue a second notification.
+    try:
+        rows=supabase.table(table).insert(dict(fields,request_id=key)).execute().data
+    except APIError as exc:
+        if exc.code!="23505":
+            raise
+        rows=(supabase.table(table).select("id").eq("request_id",key)
+              .eq(actor,session["user"]).execute().data)
+        if not rows:
+            abort(409)
+    if not rows:
+        abort(503)
+    return rows[0]["id"]
+
+
+@app.post("/add_entry")
+@member
 def add_entry():
-    if not is_logged_in():
-        return redirect(url_for("login"))
-
-    title = request.form.get("title")
-    text = request.form.get("text")
-    date = request.form.get("date")
-
-    if not date:
-        date = datetime.now().strftime("%Y-%m-%d")
-
-    image_url = None
-    storage_path = None
-    img_placeholder_str = None
-
-    if "media" in request.files:
-        file = request.files["media"]
-        if file and file.filename and allowed_file(file.filename):
-            image_url, storage_path, img_placeholder_str = process_and_upload_image(file)
-            if image_url is None:
-                # Datei hatte eine erlaubte Endung, war aber kein echtes Bild
-                # (z.B. manipuliert/beschädigt) -> Eintrag NICHT anlegen.
-                return handle_error(400)
-
-    # Save to database using Supabase API insert
-    try:
-        supabase.table("journal_entry").insert({
-            "title": title,
-            "text": text,
-            "date": date,
-            "image_url": image_url,
-            "storage_path": storage_path,
-            "img_placeholder_str": img_placeholder_str,
-            "created_by": current_user
-        }).execute()
-        current_user = session.get("user")
-        partner = get_other_user(current_user)
-        if partner:
-            threading.Thread(
-                target=send_push_notifications_to_user,
-                args=(
-                    partner,
-                    "Ein neuer Moment! 💕",
-                    f"{current_user.capitalize()} hat eine neue Erinnerung hinzugefügt: \"{title}\"",
-                    "/gallery",
-                ),
-                daemon=True,
-            ).start()
-    except Exception as e:
-        app.logger.error(f"Failed to insert entry: {e}")
-
-    return redirect(request.referrer or url_for("gallery"))
+    key=request_id(request.form.get("request_id"))
+    existing=(supabase.table("journal_entry").select("id").eq("request_id",key)
+              .eq("created_by",session["user"]).execute().data)
+    if existing:
+        return jsonify(success=True,id=existing[0]["id"])
+    fields=entry_fields(True)
+    fields["created_by"]=session["user"]
+    entry_id=insert_once("journal_entry",fields,key,"created_by")
+    schedule()
+    return jsonify(success=True,id=entry_id),201
 
 
-@app.route("/edit_entry/<int:entry_id>", methods=["POST"])
+@app.post("/edit_entry/<int:entry_id>")
+@member
 def edit_entry(entry_id):
-    if not is_logged_in():
-        return redirect(url_for("login"))
-
-    # Fetch the old entry first to manage image changes
-    try:
-        res = supabase.table("journal_entry").select("*").eq("id", entry_id).execute()
-        if not res.data:
-            return "Entry not found", 404
-        entry = res.data[0]
-    except Exception as e:
-        app.logger.error(f"Failed to fetch entry for edit: {e}")
-        return "Database error", 500
-
-    title = request.form.get("title")
-    text = request.form.get("text")
-    date = request.form.get("date")
-
-    update_data = {
-        "title": title,
-        "text": text,
-    }
-    if date:
-        update_data["date"] = date
-
-    if "media" in request.files:
-        file = request.files["media"]
-        if file and file.filename and allowed_file(file.filename):
-            image_url, storage_path, img_placeholder_str = process_and_upload_image(file)
-            if image_url is None:
-                # Ungültiges Bild -> altes Bild NICHT löschen, Update abbrechen.
-                return handle_error(400)
-
-            # Erst jetzt, nachdem das neue Bild erfolgreich validiert & hochgeladen
-            # wurde, das alte Bild aus dem Storage entfernen.
-            delete_image_from_storage(entry.get("storage_path"))
-
-            update_data["image_url"] = image_url
-            update_data["storage_path"] = storage_path
-            update_data["img_placeholder_str"] = img_placeholder_str
-
-    try:
-        supabase.table("journal_entry").update(update_data).eq("id", entry_id).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to update entry: {e}")
-
-    return redirect(request.referrer or url_for("gallery"))
-
-@app.route("/ping")
-def ping():
-    return "OK", 200
+    version=check_version()
+    fields=entry_fields(False)
+    fields["version"]=version+1
+    rows=(supabase.table("journal_entry").update(fields).eq("id",entry_id)
+            .eq("version",version).execute().data)
+    if not rows:
+        abort(409)
+    return jsonify(success=True,id=entry_id)
 
 
-@app.route("/delete_entry/<int:entry_id>", methods=["DELETE"])
+@app.delete("/delete_entry/<int:entry_id>")
+@member
 def delete_entry(entry_id):
-    if not is_logged_in():
-        return jsonify({"success": False, "error": "Unauthorized"}), 401
+    rows=(supabase.table("journal_entry").delete().eq("id",entry_id)
+          .eq("version",check_version()).execute().data)
+    if not rows:
+        abort(409)
+    return jsonify(success=True)
 
-    try:
-        res = supabase.table("journal_entry").select("storage_path").eq("id", entry_id).execute()
-        if res.data:
-            delete_image_from_storage(res.data[0].get("storage_path"))
-        
-        supabase.table("journal_entry").delete().eq("id", entry_id).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to delete entry: {e}")
-        return jsonify({"success": False, "error": "Database error"}), 500
 
-    return jsonify({"success": True})
+@app.get("/ping")
+def ping():
+    return "OK",200
+
 
 @app.route("/api/subscribe", methods=["POST"])
 def subscribe():
@@ -1105,6 +1042,7 @@ ERROR_MESSAGES = {
     401: ("Nicht angemeldet", "Bitte melde dich zuerst an, um diese Seite zu sehen."),
     403: ("Kein Zutritt", "Du hast leider keinen Zugriff auf diesen Bereich."),
     404: ("Seite nicht gefunden", "Diese Erinnerung scheint es nicht (mehr) zu geben."),
+    409: ("Eintrag wurde geändert", "Bitte kopiere deinen Entwurf und lade den Eintrag neu."),
     413: ("Datei zu groß", "Das hochgeladene Foto ist leider größer als die erlaubten 16 MB. Bitte verkleinere es und versuche es erneut."),
     429: ("Zu viele Versuche", "Bitte warte einen Moment, bevor du es erneut versuchst."),
     500: ("Serverfehler", "Etwas ist bei uns schiefgelaufen. Bitte versuch es später nochmal."),
@@ -1116,7 +1054,7 @@ def handle_error(code):
     """Renders error.html for normal requests, JSON for /api/ requests."""
     title, desc = ERROR_MESSAGES.get(code, ("Unbekannter Fehler", "Etwas ist schiefgelaufen."))
 
-    if request.path.startswith("/api/"):
+    if request.path.startswith(("/api/", "/add_entry", "/edit_entry/", "/delete_entry/")):
         return jsonify({"error": title, "detail": desc}), code
 
     return (
@@ -1174,7 +1112,9 @@ def service_unavailable(e):
 @app.errorhandler(Exception)
 def unhandled_exception(e):
     """Catch-all for anything not explicitly handled above, so users never see a raw traceback."""
-    app.logger.error(f"Unhandled exception: {e}")
+    if isinstance(e, HTTPException):
+        return handle_error(e.code)
+    app.logger.error("Request failed (%s)", type(e).__name__)
     return handle_error(500)
 
 

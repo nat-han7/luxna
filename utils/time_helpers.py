@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 
-def time_ago(date_str: str, date_format: str = "%Y-%m-%d") -> str:
+def time_ago(date_str: str, date_format: str = "%Y-%m-%d", *, today=None) -> str:
     """
     Calculate relative time string from a date string.
     
@@ -24,10 +24,10 @@ def time_ago(date_str: str, date_format: str = "%Y-%m-%d") -> str:
         date_obj = date_obj.replace(hour=0, minute=0, second=0, microsecond=0)
         
         # Get current date (also set to beginning of day)
-        now = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        now = today or datetime.now().date()
         
         # Calculate the difference
-        delta = now - date_obj
+        delta = now - date_obj.date()
         delta_days = delta.days
         
         # Handle future dates
@@ -80,7 +80,7 @@ def time_ago(date_str: str, date_format: str = "%Y-%m-%d") -> str:
         
     except (ValueError, TypeError) as e:
         # If date parsing fails, return the original string
-        return date_str
+        return ""
 
 
 def time_ago_with_datetime(dt: datetime) -> str:
