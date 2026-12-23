@@ -50,7 +50,7 @@ class Storage:
 
 
 storage = Storage()
-db = SyncPostgrestClient("http://127.0.0.1:55440")
+db = SyncPostgrestClient("http://127.0.0.1:55440", headers={"Connection": "close"})
 atexit.register(db.aclose)
 db.storage = storage
 main.supabase = db
@@ -67,7 +67,9 @@ def client(user="nathan", reset=True):
             ("push_subscriptions", "id"),
             ("app_settings", "key"),
         ]:
-            db.table(table).delete().not_.is_(field, "null").execute()
+            db.table(table).delete(returning="minimal").not_.is_(
+                field, "null"
+            ).execute()
     c = main.app.test_client()
     if user:
         with c.session_transaction() as s:

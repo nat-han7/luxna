@@ -1,0 +1,43 @@
+# Luxna · Installation und Betrieb
+
+Die App erfordert Python laut .python-version, die Pakete aus requirements.txt, einen privaten Storage-Bucket und die aktuelle Datenbankmigration. Build mit `pip install -r requirements.txt`, Start mit `gunicorn main:app`. Der Healthcheck /ping prüft den Webprozess. Gunicorn verwendet einen Worker ohne lokalen Steuersocket.
+
+## Vor jeder Produktivänderung
+
+1. **Gesonderte Freigaben einholen.** Produktionsumstellung einschließlich Migration, privatem Storage und Deployment ausdrücklich genehmigen lassen. Destruktive SQL-Aktionen, endgültiges Entfernen alter Objekte und kostenpflichtige Ressourcen brauchen separate Zustimmung. Die Migration ändert Rechte und Constraints. Sie löscht keine vorhandenen Tabellen oder Datensätze.
+2. **Inventar wiederholen.** `supabase/preflight.sql` führt nur SELECT aus. Den tatsächlichen Bucket-Namen prüfen. Alle Fehlerspalten müssen 0 ergeben. Unverknüpfte Objekte unverändert sichern und getrennt prüfen. Weder automatisch verknüpfen noch löschen. Nach weiteren Einträgen die Zahlen neu bestimmen.
+3. **Sichern und Rücksicherung proben.** Datenbank einschließlich Sequenzen, Rollenrechten, Richtlinien, Storage-Metadaten und Migrationsstand in einem geschützten Ziel sichern. Dateien selbst separat sichern. Für jede Datei Pfad, Größe und Prüfsumme abgleichen. Auch eventuell nicht verknüpfte Originale vollständig erhalten. Keine echten Daten in Git, CI oder Testprotokolle übernehmen. Vor einer Kopie Speicher und Transferkontingent prüfen.
+4. **In einer getrennten Umgebung proben.** Die Migration einmalig auf einem Abbild der vier Ausgangstabellen prüfen. Die lokale Test-Baseline in tests/schema.sql gehört ausschließlich in eine leere Testdatenbank. Vor dem Entzug von Grants andere DB-Clients und Funktionen prüfen. Für die App werden zwei gleichberechtigte Nutzer mit gemeinsamem Album angenommen. Nur Flask erhält den privilegierten Schlüssel. Adminaktionen sind zeitlich begrenzt und erfordern zum Leeren eine erneute Passwortbestätigung.
+5. **Konfiguration prüfen.** SECRET_KEY, NA_LOGIN_PASSWORD_HASH, LU_LOGIN_PASSWORD_HASH, ADMIN_PASSWORD_HASH, SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_BUCKET, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_MAILTO. Keine Ausgabe von Werten. FLASK_ENV darf produktiv nicht development sein. APP_TIMEZONE ist optional und standardmäßig Europe/Berlin. Die installierte Python-Version anhand des Build-Logs prüfen. Der Arbeitsspeicher-Limiter setzt einen Webprozess voraus und wird nach Neustart zurückgesetzt. Erst bei verifizierter Proxykette vertrauenswürdige Weiterleitungsheader konfigurieren. Bei mehreren Workern zuerst einen gemeinsamen Zählerspeicher einrichten.
+
+## Freigegebene Reihenfolge
+
+1. Schreibzugriffe im Wartungsfenster aussetzen, auch für Admins. Laufende Uploads abschließen und Sicherung abgleichen. Ein Wartungsschalter kann bis zu fünf Sekunden verzögert wirken. /ping bleibt unabhängig erreichbar.
+2. `supabase/migrations/202612230001_luxna.sql` einmal über den vorgesehenen Migrationsweg anwenden. Transaktion und fünf Sekunden Lock-Timeout lassen die Migration bei Konflikten abbrechen. Bei einem Fehler den tatsächlichen Stand prüfen und den gesamten Schritt nach Fehlerbehebung erneut planen. PostgREST-Schemacache und Zugriff auf beide RPCs als Service-Rolle prüfen. Reguläre Rollen dürfen die Tabellen und Funktionen nicht direkt nutzen.
+3. Für die Umstellung bevorzugt den gesicherten Bestandsbucket bei unveränderten Pfaden auf privat stellen. Alternativ alle Objekte einschließlich ungeklärter Dateien in einen privaten Bucket kopieren, verifizieren und SUPABASE_BUCKET umstellen. Den alten öffentlichen Zugriff in diesem Fall ebenfalls schließen. Die alten image_url-Werte werden von der neuen App ignoriert. Alte öffentliche URLs anhand eines genehmigten Testobjekts und der Cache-Laufzeit überprüfen. Die neue App verweigert Bild-Uploads in öffentliche Buckets. Neue Bild-URLs werden erst nach Sitzungsprüfung für 120 Sekunden signiert.
+4. Erst den geprüften Commit nach Review in main übernehmen und dann den genau zugehörigen Render-Deploy freigeben. Vor einem Merge sicherstellen, dass kein unbeabsichtigter Rollout ausgelöst wird. Keine alte und neue Anwendung gleichzeitig schreiben lassen. Die normale Startkonfiguration bleibt kompatibel. Ein HTTP-Healthcheck auf /ping ist optional. Logs auf Startfehler, DNS-Probleme und Speicherdruck prüfen.
+5. Im Wartungsfenster zunächst administrativ lesen. Nach Freigabe der Testdaten mit beiden Rollen Anmeldung, neuen Eintrag, Bildwechsel, Konflikt, Erinnerung, Chat, Lesestatus und Abmeldung prüfen. Ältere Tabs neu laden, da die neuen Aktionen CSRF und Versionsfelder benötigen. Alte Worker können bis zum Schließen vorhandener Fenster aktiv bleiben. Auf iOS als Home-Bildschirm-App ab 16.4, Android und Desktop jeweils mit Vordergrund, geschlossenen Fenstern, abgelehnter Berechtigung und kurzzeitigem Netzverlust testen. Kein Testen der globalen Löschfunktionen mit echten Daten.
+6. Wartung erst nach Prüfung der Ergebnisse beenden. Im Anschluss Anzahl und Alter wartender push_jobs und media_cleanup-Einträge, Fehlerraten und Bildverfügbarkeit überwachen. Die bestehenden Indizes erst nach repräsentativer neuer Nutzung bewerten. Der Chat bleibt bei HTTP-Polling. Realtime-Fehler separat mit Supabase klären.
+
+## Rückfall und Grenzen
+
+- Bei Fehler Wartung aktiv lassen oder erneut aktivieren, Schreibzugriffe stoppen und neue Daten sichern. Aktuellen Stand samt Migrationsstatus zuerst erfassen. Bei Transaktionsabbruch bleibt das alte Schema erhalten. Nach erfolgreicher Migration keinen ungeprüften SQL-Rückbau und keine pauschale Rücksicherung über neue Daten durchführen.
+- Ältere Stände mit öffentlichen Bild-URLs sind für einen direkten Rollback ungeeignet. Den Bucket privat lassen. Bei Bedarf im Wartungsmodus die letzte geprüfte, mit dem Schema kompatible Version bereitstellen oder eine Vorwärtskorrektur testen. Wiederherstellung aus Backup nur nach gesonderter Freigabe und Abgleich seitdem hinzugekommener Daten.
+- Erst nach bestätigtem Datenbank-Commit werden ersetzte Pfade zur Bereinigung vorgemerkt. Neue Uploads werden vor dem Speichern registriert. Die DB entfernt diese Vormerkung bei erfolgreicher Verknüpfung. Nach frühestens 24 Stunden prüft die App bei Aktivität den Pfad erneut und entfernt ausschließlich vorgemerkte, unreferenzierte Objekte. Historische Dateien ohne Referenz werden nicht inventarbasiert gelöscht. Es ist kein Papierkorb.
+- Push-Aufträge entstehen je registriertem Gerät in derselben Transaktion wie Nachricht oder Eintrag. Neue Abos erhalten keine älteren Aufträge. Pro Versuch gelten zwei Minuten Reservierung und acht Sekunden Netzwerk-Timeout. Maximal fünf Versuche, eine Stunde Gültigkeit. Ein Prozessabbruch nach Annahme durch den Anbieter kann trotz stabiler Benachrichtigungs-ID eine Doppelzustellung verursachen. Test-Push bestätigt mit 202 nur das Einreihen. Bei fehlender Verbindung zur App kann das Nachholen bis zur nächsten Aktivität ausbleiben. Es gibt keinen dauerlaufenden Zusatzdienst, keine künstlichen Keep-alives und keine neue Termin- oder Serienverwaltung.
+- Die Benachrichtigungen verwenden neutrale Texte und eine sichtbare Systemanzeige auch im Vordergrund. Bei identischem Ziel wird das offene Fenster fokussiert. Für andere Ziele bleibt ein möglicher Entwurf im vorhandenen Fenster erhalten. Offline gibt es Hinweise und Wiederholung, keine dauerhafte lokale Speicherung privater Entwürfe. Die Größenlimits sind 16 MiB je Anfrage und 25 Megapixel je Bild. Animierte Dateien werden verständlich abgelehnt. Fotoausgaben sind JPEG.
+
+## Tests und Nachweise
+
+Die vollständige reproduzierbare Befehlsfolge steht in [.github/workflows/test.yml](../.github/workflows/test.yml). Sie läuft bei Pull Requests oder manuell mit PostgreSQL 17 und PostgREST 13.0.7. Kein Zugriff auf produktive Secrets. Sämtliche Tests schreiben und leeren ausschließlich eine eigens dafür bereitgestellte lokale Datenbank. Nie einen produktiven Dienst auf den Testport weiterleiten.
+
+Lokal mit Python 3.12.14 die Pakete aus requirements.txt und separat Playwright installieren. Eine frische PostgreSQL-Instanz mit den Testrollen aus tests/schema.sql und den künstlichen Daten aus tests/fixture.sql einrichten. Danach Migration und tests/check_migration.sql ausführen. PostgREST nur auf 127.0.0.1:55440 mit der lokalen Testinstanz und der dortigen service_role starten. Nach Installation von Chromium aus dem Projektverzeichnis ausführen.
+
+```sh
+export LUXNA_TEST_DATABASE=disposable
+python -m pip check
+python -m unittest discover -v
+node --check static/js/index.js
+node tests/sw.cjs
+python -m tests.browser
+```
