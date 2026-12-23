@@ -34,7 +34,7 @@ function setupForms() {
             data.set('request_id', form.dataset.actionId);
             try {
                 const saved = await api(form.action, {method:'POST', body:data});
-                location.assign('/gallery?id=' + saved.id);
+                location.replace('/gallery?id=' + saved.id);
             } catch (error) {
                 report(error);
                 btn.disabled = false;
@@ -42,6 +42,9 @@ function setupForms() {
         });
     }
     window.addEventListener('offline', () => report(new Error('Offline. Deine Eingaben bleiben bis zum Neuladen erhalten.')));
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) location.reload();
+    });
     const logout = byId('logout-form');
     logout.addEventListener('submit', async event => {
         event.preventDefault();
@@ -68,9 +71,13 @@ function setupDialogs() {
         modal.inert = true;
         new MutationObserver(() => {
             const open = modal.classList.contains('is-active');
+            if (open && !document.activeElement.closest('.modal-overlay')) previous = document.activeElement;
             modal.inert = !open;
+            const active = document.querySelector('.modal-overlay.is-active');
+            for (const section of document.querySelectorAll('body > header, body > main, body > nav, .floating-action-btn, #pwa-install-banner')) {
+                section.inert = !!active;
+            }
             if (open) {
-                if (!document.activeElement.closest('.modal-overlay')) previous = document.activeElement;
                 close.focus({preventScroll:true});
             } else if (!document.querySelector('.modal-overlay.is-active')) {
                 previous?.focus({preventScroll:true});
@@ -186,8 +193,8 @@ let globalEntriesData = [];
 
 function getEntryIdFromUrl() {
     const value = new URLSearchParams(window.location.search).get('id');
-    const parsed = parseInt(value, 10);
-    return Number.isNaN(parsed) ? null : parsed;
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 function clearEntryIdFromUrl() {
@@ -337,15 +344,11 @@ function renderChatMessages(messages) {
         if (isSelf) bubbleClasses.push('is-self');
         if (isReminder) bubbleClasses.push('is-reminder');
 
-        const body = isReminder
-            ? message.entry_title
-                ? `${message.message || 'Eine Erinnerung'}`
-                : (message.message || 'Eine Erinnerung')
-            : (message.message || '');
+        const body = message.message || (isReminder ? 'Eine Erinnerung' : '');
 
         const reminderLink = isReminder && message.entry_id
             ? `<a class="chat-link" href="/gallery?id=${message.entry_id}"><i class="fa-solid fa-arrow-up-right-from-square"></i> Eintrag öffnen</a>`
-            : '';
+            : isReminder ? '<span class="chat-link">Eintrag wurde entfernt</span>' : '';
 
         const deliveryStatus = isSelf && message.delivery_status
             ? `<span class="chat-status">${escapeHtml(message.delivery_status)}</span>`
@@ -368,6 +371,7 @@ function renderChatMessages(messages) {
 
 
 }
+let lastChatSync = 0;
 async function loadChatMessages(older = false) {
     const container = byId('chat-messages');
     if (!container || document.hidden) return;
@@ -377,17 +381,31 @@ async function loadChatMessages(older = false) {
     more.disabled = true;
     try {
         const keys = [...chatRows.keys()].sort((a,b) => a-b);
-        const before = older && keys.length ? '?before=' + keys[0] : '';
-        const data = await api('/api/chat/messages' + before);
+        // Periodic full refresh of the latest page also picks up read receipts.
+        const delta = !older && keys.length && Date.now() - lastChatSync < 15000;
+        const cursor = older && keys.length ? '?before=' + keys[0] :
+            delta ? '?after=' + keys.at(-1) : '';
+        const data = await api('/api/chat/messages' + cursor);
+        if (!older && !delta) lastChatSync = Date.now();
+        if (delta && !data.messages.length) {
+            markVisible();
+            return;
+        }
+        if (delta && data.more) refreshPending = true;
         const atBottom = container.scrollHeight-container.scrollTop-container.clientHeight < 60;
         const oldHeight = container.scrollHeight, oldTop = container.scrollTop;
         if (older || !keys.length) more.hidden = !data.more;
+        if (!older && !delta && keys.length && !data.more && data.messages.length &&
+            !data.messages.some(message => chatRows.has(message.id))) {
+            chatRows.clear();
+            more.hidden = true;
+        }
         if (!older && !data.messages.length) {
             chatRows.clear();
             more.hidden = true;
         }
         // A tab may have missed more than a page while suspended.
-        if (!older && data.messages.length && keys.length && data.more &&
+        if (!older && !delta && data.messages.length && keys.length && data.more &&
             data.messages[0].id > keys.at(-1)) {
             chatRows.clear();
             more.hidden = false;
@@ -473,13 +491,12 @@ function initChatPage() {
     });
 
     document.getElementById('chat-input')?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
             e.preventDefault();
             sendChatMessage();
         }
     });
 
-    document.getElementById('chat-open-remind-btn')?.addEventListener('click', openChatReminderModal);
     document.getElementById('chat-remind-shortcut')?.addEventListener('click', openChatReminderModal);
     document.getElementById('close-chat-remind-btn')?.addEventListener('click', closeChatReminderModal);
     document.getElementById('chat-send-remind-btn')?.addEventListener('click', sendChatReminder);
@@ -558,6 +575,13 @@ async function loadEntries(append = false) {
     } catch (error) {
         if (!controller.signal.aborted) {
             container.querySelectorAll('.skeleton-card').forEach(el => el.remove());
+            if (!container.children.length) {
+                const retry = document.createElement('button');
+                retry.className = 'btn-submit';
+                retry.textContent = 'Erinnerungen erneut laden';
+                retry.onclick = () => loadEntries();
+                container.replaceChildren(retry);
+            }
             report(error);
         }
     } finally {
@@ -676,6 +700,7 @@ function setupInteractionFeatures(card,entry) {
 
         card.addEventListener('click', (e) => {
             if (isLongPress || contextMenu.style.display === 'block') {
+                if (isLongPress) e.stopPropagation();
                 e.preventDefault();
                 return;
             }
@@ -814,8 +839,8 @@ function closePushInfoModal() {
 
 async function registerPushServiceWorker() {
     if (!pushServiceWorkerRegistration) {
-        pushServiceWorkerRegistration = await navigator.serviceWorker.register('/sw.js');
-        console.log('Service Worker registriert.');
+        await navigator.serviceWorker.register('/sw.js');
+        pushServiceWorkerRegistration = await navigator.serviceWorker.ready;
     }
     return pushServiceWorkerRegistration;
 }
@@ -949,7 +974,7 @@ async function enablePushNotifications() {
         return;
     }
 
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+    const isIOS = isAppleMobile();
     const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
     if (isIOS && !isStandalone) {
         openPushModal('Um Benachrichtigungen auf dem iPhone zu aktivieren, füge diese Seite zuerst über den Teilen-Button zum Home-Bildschirm hinzu und öffne sie von dort als App. 💕');
@@ -957,14 +982,14 @@ async function enablePushNotifications() {
     }
 
     try {
-        const permission = await Notification.requestPermission();
-        const register = await registerPushServiceWorker();
+        const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
         if (permission !== 'granted') {
             openPushModal('Ohne erlaubte Benachrichtigungen können wir keine Push-Nachrichten senden. Bitte erlaube Benachrichtigungen in deinen Website-Einstellungen.');
             updatePushStatusUI(permission === 'denied' ? 'denied' : 'inactive');
             return;
         }
 
+        const register = await registerPushServiceWorker();
         const subscription = await register.pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
@@ -982,8 +1007,13 @@ async function enablePushNotifications() {
     }
 }
 
+function isAppleMobile() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 async function initPushNotifications() {
-    if (/iPad|iPhone|iPod/.test(navigator.userAgent) && !navigator.standalone &&
+    if (isAppleMobile() && !navigator.standalone &&
         !matchMedia('(display-mode: standalone)').matches) {
         updatePushStatusUI('ios-not-pwa');
         return;
@@ -999,13 +1029,6 @@ async function initPushNotifications() {
         return;
     }
 
-    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
-    if (isIOS && !isStandalone) {
-        updatePushStatusUI('ios-not-pwa');
-        return;
-    }
-
     try {
         const register = await registerPushServiceWorker();
         let subscription = await register.pushManager.getSubscription();
@@ -1013,7 +1036,7 @@ async function initPushNotifications() {
         if (subscription) {
             try {
                 const storedKey = localStorage.getItem(PUSH_VAPID_KEY_STORAGE);
-                if (!storedKey || storedKey !== VAPID_PUBLIC_KEY) {
+                if (storedKey && storedKey !== VAPID_PUBLIC_KEY) {
                     console.log('VAPID-Key geändert. Setze Abo zurück...');
                     await subscription.unsubscribe();
                     subscription = null;
@@ -1023,7 +1046,7 @@ async function initPushNotifications() {
             }
         }
 
-        if (subscription) {
+        if (subscription && Notification.permission === 'granted') {
             await syncPushSubscription(subscription);
             updatePushStatusUI('active');
             return;
@@ -1284,6 +1307,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 navigator.serviceWorker?.addEventListener('message', event => {
     if (event.data?.type !== 'REFRESH') return;
+    if (document.querySelector('.modal-overlay.is-active:not(#detail-modal)')) return;
     if (byId('chat-messages')) loadChatMessages().catch(report);
     if (byId('entries-container')) {
         loadEntries();
