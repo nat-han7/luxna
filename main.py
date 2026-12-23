@@ -193,14 +193,7 @@ def schedule():
 
 @app.context_processor
 def inject_push_config():
-    return {"vapid_public_key": VAPID_PUBLIC_KEY}
-
-
-@app.before_request
-def keep_session_alive():
-    if session.get("logged_in"):
-        session.permanent = True
-        session.modified = True
+    return {"vapid_public_key": VAPID_PUBLIC_KEY,"app_zone":APP_ZONE.key}
 
 
 @app.route("/sw.js")

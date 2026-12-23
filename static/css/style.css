@@ -1153,3 +1153,44 @@ body.chat-fixed-layout .chat-shell {
         max-width: 400px;
     }
 }
+
+/* Accessible controls and feedback in both themes. */
+:root { --text-muted: #526379; --accent: #bd294f; }
+[data-theme="dark"] { --accent: #ff91a7; --text-muted: #b6c4d2; }
+.btn-submit, .chat-badge, .floating-action-btn { background-color: #bd294f; }
+.btn-submit:hover { background-color: #a12142; }
+.btn-submit[style*="soft-grey"] { background: #526379 !important; }
+#detail-delete-btn { background: #bd294f !important; }
+button:disabled { opacity: .7; cursor: wait; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.modal-overlay:not(.is-active) { visibility: hidden; }
+#detail-text, #detail-title { overflow-wrap: anywhere; }
+#gallery-more { margin-top: 1.5rem; }
+.older, .logout {
+    background: transparent;
+    color: var(--text-main);
+    border: 0;
+    cursor: pointer;
+    font: inherit;
+    padding: .5rem;
+}
+#status-message:not(:empty) {
+    position: fixed;
+    top: 1rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1100;
+    width: min(90%, 32rem);
+    padding: 1rem;
+    background: var(--bg-card);
+    border-radius: var(--radius-md);
+    border: 2px solid var(--accent);
+    box-shadow: var(--shadow-card);
+}
+@media (max-width: 600px) {
+    .header-actions { gap: .25rem; }
+    #push-status-btn { margin-right: .25rem !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+}

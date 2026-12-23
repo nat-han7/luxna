@@ -1,5 +1,98 @@
-﻿// Anniversary Configuration: April 27, 2026 (Month is 0-indexed, so 3 is April)
-const anniversaryDate = new Date(2026, 3, 27, 16, 0, 0); 
+const byId = id => document.getElementById(id);
+const csrf = document.querySelector('meta[name=csrf-token]').content;
+async function api(url, options = {}) {
+    const headers = new Headers(options.headers);
+    if (options.method && options.method !== 'GET') headers.set('X-CSRF-Token', csrf);
+    if (options.json) {
+        headers.set('Content-Type', 'application/json');
+        options.body = JSON.stringify(options.json);
+    }
+    const response = await fetch(url, { ...options, headers, cache:'no-store' });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data) {
+        throw new Error(data?.detail || data?.error || 'Keine Antwort. Bitte versuche es erneut.');
+    }
+    return data;
+}
+
+function report(error) {
+    const target = byId('status-message');
+    target.textContent = error instanceof TypeError ? 'Verbindung unterbrochen. Bitte versuche es erneut.' : error.message;
+    clearTimeout(report.timer);
+    report.timer = setTimeout(() => target.textContent = '', 9000);
+}
+
+function setupForms() {
+    for (const form of document.querySelectorAll('#entry-modal form, #edit-form')) {
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            const btn = form.querySelector('button[type=submit]');
+            if (btn.disabled) return;
+            btn.disabled = true;
+            const data = new FormData(form);
+            form.dataset.actionId ||= crypto.randomUUID();
+            data.set('request_id', form.dataset.actionId);
+            try {
+                const saved = await api(form.action, {method:'POST', body:data});
+                location.assign('/gallery?id=' + saved.id);
+            } catch (error) {
+                report(error);
+                btn.disabled = false;
+            }
+        });
+    }
+    window.addEventListener('offline', () => report(new Error('Offline. Deine Eingaben bleiben bis zum Neuladen erhalten.')));
+    const logout = byId('logout-form');
+    logout.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!navigator.onLine) return report(new Error('Bitte stelle zum Abmelden eine Verbindung her.'));
+        try {
+            const registration = await navigator.serviceWorker?.getRegistration();
+            const sub = await registration?.pushManager?.getSubscription();
+            await sub?.unsubscribe();
+        } catch { /* The server also unlinks this device. */ }
+        logout.submit();
+    });
+}
+
+function setupDialogs() {
+    let previous;
+    for (const modal of document.querySelectorAll('.modal-overlay')) {
+        modal.setAttribute('role','dialog');
+        modal.setAttribute('aria-modal','true');
+        const title = modal.querySelector('h3');
+        title.id ||= modal.id + '-title';
+        modal.setAttribute('aria-labelledby',title.id);
+        const close = modal.querySelector('.close-modal-btn');
+        close.setAttribute('aria-label','Schließen');
+        modal.inert = true;
+        new MutationObserver(() => {
+            const open = modal.classList.contains('is-active');
+            modal.inert = !open;
+            if (open) {
+                if (!document.activeElement.closest('.modal-overlay')) previous = document.activeElement;
+                close.focus({preventScroll:true});
+            } else if (!document.querySelector('.modal-overlay.is-active')) {
+                previous?.focus({preventScroll:true});
+            }
+        }).observe(modal,{attributes:true,attributeFilter:['class']});
+        modal.addEventListener('keydown', e => {
+            if (e.key === 'Escape') close.click();
+            if (e.key !== 'Tab') return;
+            const controls = [...modal.querySelectorAll('button,input,textarea,select,a[href]')]
+                .filter(el => !el.disabled && el.getClientRects().length);
+            const first = controls[0], last = controls.at(-1);
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault(); last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault(); first.focus();
+            }
+        });
+    }
+}
+
+// Anniversary Configuration: April 27, 2026 (Month is 0-indexed, so 3 is April)
+const anniversaryDate = new Date(Date.UTC(2026, 3, 27, 16));
 
 function formatDateForDisplay(dateStr) {
     if (!dateStr) return '';
@@ -17,7 +110,12 @@ function updateCounter() {
     const heroContainer = document.getElementById('hero-counter');
     if (!heroContainer) return;
 
-    const now = new Date();
+    // Compare wall-clock components, keeping 23/25-hour days as calendar days.
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB',{
+        timeZone:window.appZone,year:'numeric',month:'numeric',day:'numeric',
+        hour:'numeric',minute:'numeric',hourCycle:'h23'
+    }).formatToParts(new Date()).map(({type,value}) => [type,Number(value)]));
+    const now = new Date(Date.UTC(parts.year,parts.month-1,parts.day,parts.hour,parts.minute));
     if (now < anniversaryDate) return;
 
     let tempDate = new Date(anniversaryDate);
@@ -26,12 +124,12 @@ function updateCounter() {
 
     while (true) {
         let nextYear = new Date(tempDate);
-        nextYear.setFullYear(nextYear.getFullYear() + 1);
+        nextYear.setUTCFullYear(nextYear.getUTCFullYear() + 1);
         if (nextYear <= now) { years++; tempDate = nextYear; } else { break; }
     }
     while (true) {
         let nextMonth = new Date(tempDate);
-        nextMonth.setMonth(nextMonth.getMonth() + 1);
+        nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
         if (nextMonth <= now) { months++; tempDate = nextMonth; } else { break; }
     }
 
@@ -83,8 +181,8 @@ function setupModal() {
 
 let currentSelectedEntry = null;
 let globalEntriesData = [];
-let chatRefreshInterval = null;
-let chatReminderEntriesLoaded = false;
+
+
 
 function getEntryIdFromUrl() {
     const value = new URLSearchParams(window.location.search).get('id');
@@ -129,6 +227,7 @@ function closeReminderModal() {
 
 function openReminderModal(entry) {
     if (!entry) return;
+    clearEntryIdFromUrl();
     currentSelectedEntry = entry;
     document.getElementById('remind-message').value = '';
     document.getElementById('remind-modal-title').textContent = `Mit ${getReminderTargetName()} erinnern`;
@@ -166,32 +265,54 @@ function getChatLabel(username) {
 }
 
 async function loadChatReminderEntries() {
-    const select = document.getElementById('chat-remind-entry');
-    if (!select || chatReminderEntriesLoaded) return;
-
-    try {
-        const response = await fetch('/api/entries?limit=20');
-        const data = await response.json();
-        const entries = data.entries || [];
-
-        select.innerHTML = '';
-        if (!entries.length) {
-            select.innerHTML = '<option value="" disabled selected>Keine Einträge vorhanden</option>';
-            select.disabled = true;
-            return;
+    const select = byId('chat-remind-entry');
+    select.replaceChildren(new Option('Eintrag auswählen',''));
+    let page = 1;
+    while (true) {
+        const data = await api('/api/entries?limit=100&page=' + page++);
+        for (const entry of data.entries) {
+            select.add(new Option(formatDateForDisplay(entry.date) + ' – ' + entry.title,entry.id));
         }
+        if (!data.more) break;
+    }
+    select.disabled = select.length === 1;
+    if (select.disabled) select.options[0].text = 'Keine Einträge vorhanden';
+}
 
-        select.disabled = false;
-        select.insertAdjacentHTML('beforeend', '<option value="" disabled selected>Eintrag auswählen</option>');
-        entries.forEach(entry => {
-            const option = document.createElement('option');
-            option.value = entry.id;
-            option.textContent = `${formatDateForDisplay(entry.date)} - ${entry.title}`;
-            select.appendChild(option);
-        });
-        chatReminderEntriesLoaded = true;
-    } catch (error) {
-        console.error('Fehler beim Laden der Einträge für Erinnerungen:', error);
+const chatRows = new Map();
+let readObserver, reading = false, loadingChat = false, refreshPending = false;
+const visibleIds = new Set();
+
+async function markVisible() {
+    if (reading || document.hidden || !document.hasFocus() ||
+        document.querySelector('.modal-overlay.is-active') || !visibleIds.size) return;
+    const ids = [...visibleIds].slice(0,50);
+    reading = true;
+    try {
+        await api('/api/chat/read',{method:'POST',json:{ids}});
+        for (const id of ids) {
+            visibleIds.delete(id);
+            if (chatRows.has(id)) chatRows.get(id).read_at = true;
+        }
+        checkUnreadChatCount().catch(report);
+    } catch (error) { report(error); }
+    finally { reading = false; }
+}
+
+function observeRead() {
+    visibleIds.clear();
+    readObserver?.disconnect();
+    readObserver = new IntersectionObserver(items => {
+        for (const item of items) {
+            const id = Number(item.target.dataset.messageId);
+            if (item.isIntersecting && item.intersectionRatio > 0) visibleIds.add(id);
+            else visibleIds.delete(id);
+        }
+        markVisible();
+    });
+    for (const bubble of document.querySelectorAll('[data-message-id]')) {
+        const message = chatRows.get(Number(bubble.dataset.messageId));
+        if (message.sender !== window.currentUser && !message.read_at) readObserver.observe(bubble);
     }
 }
 
@@ -231,7 +352,7 @@ function renderChatMessages(messages) {
             : '';
 
         return `
-            <article class="${bubbleClasses.join(' ')}">
+            <article data-message-id="${message.id}" class="${bubbleClasses.join(' ')}">
                 <div class="chat-meta">
                     <span class="chat-sender">${escapeHtml(getChatLabel(message.sender))}${isReminder ? ' · Erinnerung' : ''}</span>
                     <span class="chat-meta-right">
@@ -245,82 +366,101 @@ function renderChatMessages(messages) {
         `;
     }).join('');
 
-    container.scrollTop = container.scrollHeight;
+
 }
-async function loadChatMessages() {
-    const container = document.getElementById('chat-messages');
-    if (!container) return;
-
+async function loadChatMessages(older = false) {
+    const container = byId('chat-messages');
+    if (!container || document.hidden) return;
+    if (loadingChat) { refreshPending = true; return; }
+    loadingChat = true;
+    const more = byId('chat-older');
+    more.disabled = true;
     try {
-        const response = await fetch('/api/chat/messages');
-        const data = await response.json();
-        renderChatMessages(data.messages || []);
-    } catch (error) {
-        console.error('Fehler beim Laden des Chats:', error);
-        container.innerHTML = `<div class="chat-empty">Der Chat konnte gerade nicht geladen werden. Bitte lade die Seite neu.</div>`;
-    }
-}
-
-async function sendChatMessage() {
-    const input = document.getElementById('chat-input');
-    if (!input) return;
-
-    const message = input.value.trim();
-    if (!message) return;
-
-    try {
-        const response = await fetch('/api/chat/send', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ message })
-        });
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            throw new Error(data.error || 'Chat message failed');
+        const keys = [...chatRows.keys()].sort((a,b) => a-b);
+        const before = older && keys.length ? '?before=' + keys[0] : '';
+        const data = await api('/api/chat/messages' + before);
+        const atBottom = container.scrollHeight-container.scrollTop-container.clientHeight < 60;
+        const oldHeight = container.scrollHeight, oldTop = container.scrollTop;
+        if (older || !keys.length) more.hidden = !data.more;
+        if (!older && !data.messages.length) {
+            chatRows.clear();
+            more.hidden = true;
         }
-        input.value = '';
-        await loadChatMessages();
+        // A tab may have missed more than a page while suspended.
+        if (!older && data.messages.length && keys.length && data.more &&
+            data.messages[0].id > keys.at(-1)) {
+            chatRows.clear();
+            more.hidden = false;
+        }
+        let changed = !chatRows.size;
+        for (const message of data.messages) {
+            const prev = chatRows.get(message.id);
+            if (!prev || prev.delivery_status !== message.delivery_status || prev.entry_id !== message.entry_id) changed = true;
+            chatRows.set(message.id,message);
+        }
+        if (changed) {
+            renderChatMessages([...chatRows.values()].sort((a,b) => a.id-b.id));
+            container.scrollTop = older ? oldTop+container.scrollHeight-oldHeight :
+                atBottom || !keys.length ? container.scrollHeight : oldTop;
+            observeRead();
+        } else markVisible();
     } catch (error) {
-        console.error('Fehler beim Senden der Nachricht:', error);
+        report(error);
+        throw error;
+    } finally {
+        loadingChat = false;
+        more.disabled = false;
+        if (refreshPending) {
+            refreshPending = false;
+            loadChatMessages().catch(report);
+        }
     }
+}
+
+async function sendAction(button, input, url, done) {
+    if (button.disabled) return;
+    const message = input.value.trim();
+    const signature = JSON.stringify([url,message]);
+    if (button.dataset.signature !== signature) {
+        button.dataset.signature = signature;
+        button.dataset.actionId = crypto.randomUUID();
+    }
+    button.disabled = true;
+    const original = input.value;
+    try {
+        await api(url,{method:'POST',json:{message,request_id:button.dataset.actionId}});
+        if (input.value === original) input.value = '';
+        delete button.dataset.signature;
+        done();
+    } catch (error) { report(error); }
+    finally { button.disabled = false; }
+}
+
+function sendChatMessage() {
+    if (!byId('chat-input').value.trim()) return;
+    return sendAction(document.querySelector('#chat-form button[type=submit]'),byId('chat-input'),
+        '/api/chat/send', () => loadChatMessages().catch(report));
 }
 
 async function openChatReminderModal() {
-    const modal = document.getElementById('chat-remind-modal');
-    if (!modal) return;
-    await loadChatReminderEntries();
-    modal.classList.add('is-active');
+    try {
+        await loadChatReminderEntries();
+        byId('chat-remind-modal').classList.add('is-active');
+    } catch (error) { report(error); }
 }
 
 function closeChatReminderModal() {
-    document.getElementById('chat-remind-modal')?.classList.remove('is-active');
+    byId('chat-remind-modal').classList.remove('is-active');
 }
 
-async function sendChatReminder() {
-    const entrySelect = document.getElementById('chat-remind-entry');
-    const messageInput = document.getElementById('chat-remind-message');
-    if (!entrySelect || !entrySelect.value) return;
-
-    try {
-        const response = await fetch(`/api/remind/${entrySelect.value}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ message: messageInput ? messageInput.value.trim() : '' })
+function sendChatReminder() {
+    const id = byId('chat-remind-entry').value;
+    if (!id) return report(new Error('Wähle zuerst einen Eintrag.'));
+    return sendAction(byId('chat-send-remind-btn'),byId('chat-remind-message'),
+        '/api/remind/' + id, () => {
+            closeChatReminderModal();
+            loadChatMessages().catch(report);
         });
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            throw new Error(data.error || 'Reminder failed');
-        }
-        if (messageInput) messageInput.value = '';
-        closeChatReminderModal();
-        await loadChatMessages();
-    } catch (error) {
-        console.error('Fehler beim Senden der Erinnerung:', error);
-    }
 }
 
 function initChatPage() {
@@ -349,123 +489,118 @@ function initChatPage() {
         }
     });
 
-    loadChatMessages();
-    chatRefreshInterval = setInterval(loadChatMessages, 5000);
+    byId('chat-older').onclick = () => loadChatMessages(true).catch(report);
+    window.addEventListener('focus',markVisible);
+    poll(loadChatMessages,5000);
 }
 
-function setupLazyLoading() {
-    const images = document.querySelectorAll('.card-image-wrapper img[data-src]');
-
-    const imageObserver = new IntersectionObserver((entries, observer) => {
-        entries.forEach(entry => {
-            if (!entry.isIntersecting) return;
-
-            const img = entry.target;
-            if (!img.hasAttribute('data-src')) return;
-
-            img.src = img.getAttribute('data-src');
-            img.removeAttribute('data-src');
-
-            if (img.complete && img.src) {
-                img.style.opacity = '1';
-                img.parentElement.style.filter = 'none';
-            }
-
-            observer.unobserve(img);
-        });
-    }, {
-        rootMargin: "0px 0px 200px 0px"
-    });
-
-    images.forEach(img => imageObserver.observe(img));
-}
-
-function loadEntries() {
-    const container = document.getElementById('entries-container');
+let galleryPage = 1;
+let galleryRequest;
+async function loadEntries(append = false) {
+    const container = byId('entries-container');
     if (!container) return;
-
-    const isGallery = window.location.pathname === '/gallery';
-    const endpoint = isGallery ? '/api/entries' : '/api/entries?limit=3&sort=highlights';
-
-    fetch(endpoint)
-        .then(res => res.json())
-        .then(data => {
-            container.innerHTML = ''; 
-            globalEntriesData = data.entries;
-
-            if (data.entries.length === 0) {
-                container.innerHTML = `<p style="text-align:center; color:var(--text-muted); width:100%; padding: var(--space-4);">Hier ist es noch ganz leer... Lass uns schnell die erste gemeinsame Erinnerung reinschreiben! âœ¨</p>`;
-                return;
-            }
-
-            data.entries.forEach(entry => {
-                let imgHTML = '';
-                
-                if (entry.image_url) {
-                    // Apply dynamic Low Quality Image Placeholder (LQIP)
-                    const placeholderStyle = entry.img_placeholder_str 
-                        ? `style="background-image: url('${entry.img_placeholder_str}'); background-size: cover; filter: blur(10px); transform: scale(1.05); transition: filter 0.6s ease;"` 
-                        : '';
-                    
-                    if (isGallery) {
-                        imgHTML = `
-                        <div class="card-image-wrapper" ${placeholderStyle}>
-                            <img data-src="${entry.image_url}" alt="${escapeHtml(entry.title)}" style="opacity: 0; transition: opacity 0.5s ease; width:100%; height:100%; object-fit:cover;" onload="this.style.opacity='1'; this.parentElement.style.filter='none';" onerror="this.style.opacity='1'; this.parentElement.style.filter='none'; this.classList.add('image-error');">
-                        </div>`;
-                    } else {
-                        imgHTML = `
-                        <div class="card-image-wrapper" ${placeholderStyle}>
-                            <img src="${entry.image_url}" alt="${escapeHtml(entry.title)}" style="opacity: 0; transition: opacity 0.5s ease; width:100%; height:100%; object-fit:cover;" onload="this.style.opacity='1'; this.parentElement.style.filter='none';" onerror="this.style.opacity='1'; this.parentElement.style.filter='none'; this.classList.add('image-error');">
-                        </div>`;
-                    }
+    const search = byId('search-input');
+    const more = byId('gallery-more');
+    galleryRequest?.abort();
+    const controller = galleryRequest = new AbortController();
+    const page = append ? galleryPage + 1 : 1;
+    let url = '/api/entries?limit=3&sort=highlights';
+    if (search) {
+        const sort = byId('sort-select').value;
+        const term = search.value.trim();
+        sessionStorage.setItem('gallery_search',term);
+        sessionStorage.setItem('gallery_sort',sort);
+        url = '/api/entries?' + new URLSearchParams({search:term, sort, page});
+        more.disabled = true;
+    }
+    try {
+        const data = await api(url,{signal:controller.signal});
+        if (controller.signal.aborted) return;
+        galleryPage = page;
+        if (more) more.hidden = !data.more;
+        if (!append) {
+            container.replaceChildren();
+            globalEntriesData = [];
+        }
+        if (!data.entries.length && !append) {
+            container.textContent = search?.value ? 'Keine passenden Erinnerungen gefunden.' : 'Hier ist es noch ganz leer. Halte euren ersten Moment fest! ✨';
+        }
+        for (const entry of data.entries) {
+            if (globalEntriesData.some(item => item.id === entry.id)) continue;
+            globalEntriesData.push(entry);
+            const card = document.createElement('div');
+            card.className = 'memory-card';
+            card.tabIndex = 0;
+            card.setAttribute('role','button');
+            card.dataset.id = entry.id;
+            if (entry.image_url) {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'card-image-wrapper';
+                const img = new Image();
+                img.alt = '';
+                img.loading = 'lazy';
+                img.src = entry.image_url;
+                if (/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(entry.img_placeholder_str)) {
+                    wrapper.style.backgroundImage = 'url(' + entry.img_placeholder_str + ')';
+                    wrapper.style.backgroundSize = 'cover';
                 }
-
-                const timeAgoHTML = entry.time_ago 
-                    ? `<span class="card-time-ago" style="font-size: 0.75rem; color: var(--accent); font-weight: 600; background: rgba(255, 77, 109, 0.1); padding: 2px 8px; border-radius: 12px;">${entry.time_ago}</span>` 
-                    : '';
-                
-                const cardHTML = `
-                    <div class="memory-card" data-id="${entry.id}">
-                        ${imgHTML}
-                        <div class="card-content">
-                            <div class="card-header-flex">
-                                <h4 class="card-title">${escapeHtml(entry.title)}</h4>
-                                <span class="card-date">${formatDateForDisplay(entry.date)}</span>
-                            </div>
-                            ${timeAgoHTML ? `<div style="margin-top: var(--space-2);">${timeAgoHTML}</div>` : ''}
-                        </div>
-                    </div>
-                `;
-                container.insertAdjacentHTML('beforeend', cardHTML);
-            });
-
-            // Fallback: If images are already fully loaded (e.g. from browser cache)
-            // Critical fix: Ensure they have a valid 'src' (are not currently lazy loading via data-src) before forcing opacity = 1
-            container.querySelectorAll('.card-image-wrapper img').forEach(img => {
-                if (img.getAttribute('src') && img.complete) {
-                    img.style.opacity = '1';
-                    if (img.parentElement) img.parentElement.style.filter = 'none';
-                }
-            });
-
-            if (isGallery) {
-                setupLazyLoading();
+                img.onerror = () => { img.alt = 'Foto konnte nicht geladen werden'; };
+                wrapper.append(img);
+                card.append(wrapper);
             }
-            setupInteractionFeatures();
-
-            const requestedEntryId = getEntryIdFromUrl();
-            if (requestedEntryId) {
-                const requestedEntry = data.entries.find(entry => entry.id === requestedEntryId);
-                if (requestedEntry) {
-                    openDetailModal(requestedEntry);
-                }
-            }
-        })
-        .catch(err => {
-            console.error("Fehler beim Laden:", err);
-            container.innerHTML = `<p style="text-align:center; color:var(--text-muted); width:100%; padding: var(--space-4);">Die Erinnerungen konnten gerade nicht geladen werden. Bitte lade die Seite neu.</p>`;
-        });
+            card.insertAdjacentHTML('beforeend', `<div class="card-content"><div class="card-header-flex">
+                <h4 class="card-title">${escapeHtml(entry.title)}</h4><div class="card-date-row">
+                <span class="card-date">${escapeHtml(formatDateForDisplay(entry.date))}</span>
+                <span class="card-time-ago">${escapeHtml(entry.time_ago)}</span></div></div></div>`);
+            container.append(card);
+            setupInteractionFeatures(card,entry);
+        }
+    } catch (error) {
+        if (!controller.signal.aborted) {
+            container.querySelectorAll('.skeleton-card').forEach(el => el.remove());
+            report(error);
+        }
+    } finally {
+        if (more && !controller.signal.aborted) more.disabled = false;
+    }
 }
+
+async function restoreDetail() {
+    const id = getEntryIdFromUrl();
+    if (!id) return byId('detail-modal').classList.remove('is-active');
+    try {
+        const {entry} = await api('/api/entries/' + id);
+        if (getEntryIdFromUrl() === id) openDetailModal(entry);
+    } catch (error) {
+        if (getEntryIdFromUrl() === id) {
+            clearEntryIdFromUrl();
+            report(error);
+        }
+    }
+}
+
+function initGallery() {
+    if (!byId('entries-container')) return;
+    const search = byId('search-input');
+    if (search) {
+        const sort = byId('sort-select');
+        search.value = sessionStorage.getItem('gallery_search') || '';
+        sort.value = sessionStorage.getItem('gallery_sort') || 'newest';
+        let timer;
+        search.oninput = () => {
+            galleryRequest?.abort();
+            clearTimeout(timer);
+            timer = setTimeout(loadEntries,350);
+        };
+        sort.onchange = () => { clearTimeout(timer); loadEntries(); };
+        byId('gallery-more').onclick = () => loadEntries(true);
+    }
+    document.addEventListener('click', () => byId('context-menu').style.display = 'none');
+    loadEntries();
+    restoreDetail();
+    window.addEventListener('popstate',restoreDetail);
+}
+
 function openDetailModal(entry) {
     currentSelectedEntry = entry;
     document.getElementById('detail-title').textContent = entry.title;
@@ -493,38 +628,24 @@ function openDetailModal(entry) {
 
     const imgContainer = document.getElementById('detail-image-container');
     
+    imgContainer.replaceChildren();
     if (entry.image_url) {
-        const placeholderStyle = entry.img_placeholder_str 
-            ? `background-image: url('${entry.img_placeholder_str}'); background-size: cover; filter: blur(15px); transform: scale(1.05); transition: filter 0.5s ease;` 
-            : '';
-            
-        imgContainer.innerHTML = `
-            <div style="width:100%; max-height:400px; overflow:hidden; border-radius:var(--radius-md); margin-bottom:var(--space-3); ${placeholderStyle}">
-                <img src="${entry.image_url}" style="width:100%; max-height:400px; object-fit:cover; opacity: 0; transition: opacity 0.4s ease;" onload="this.style.opacity='1'; this.parentElement.style.filter='none';" onerror="this.style.opacity='1'; this.parentElement.style.filter='none'; this.classList.add('image-error');">
-            </div>`;
-
-        const modalImg = imgContainer.querySelector('img');
-        if (modalImg && modalImg.complete) {
-            modalImg.style.opacity = '1';
-            if (modalImg.parentElement) modalImg.parentElement.style.filter = 'none';
-        }
-    } else {
-        imgContainer.innerHTML = '';
+        const img = new Image();
+        img.src = entry.image_url;
+        img.alt = entry.title;
+        imgContainer.append(img);
     }
-    
     document.getElementById('detail-modal').classList.add('is-active');
 }
 
-function setupInteractionFeatures() {
-    const cards = document.querySelectorAll('.memory-card');
-    const contextMenu = document.getElementById('context-menu');
-    
-    document.addEventListener('click', () => { contextMenu.style.display = 'none'; });
-
-    cards.forEach(card => {
-        const id = parseInt(card.getAttribute('data-id'));
-        const entry = globalEntriesData.find(e => e.id === id);
-        
+function setupInteractionFeatures(card,entry) {
+        const contextMenu = byId('context-menu');
+        card.addEventListener('keydown', e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openEntryFromCard(entry);
+            }
+        });
         let pressTimer;
         let isLongPress = false;
 
@@ -537,9 +658,9 @@ function setupInteractionFeatures() {
                 const pageX = e.pageX || (e.touches ? e.touches[0].pageX : 0);
                 const pageY = e.pageY || (e.touches ? e.touches[0].pageY : 0);
                 
-                contextMenu.style.top = `${pageY}px`;
-                contextMenu.style.left = `${pageX}px`;
                 contextMenu.style.display = 'block';
+                contextMenu.style.top = Math.min(pageY,scrollY+innerHeight-contextMenu.offsetHeight-8)+'px';
+                contextMenu.style.left = Math.min(pageX,scrollX+innerWidth-contextMenu.offsetWidth-8)+'px';
             }, 700);
         };
 
@@ -560,7 +681,6 @@ function setupInteractionFeatures() {
             }
             openEntryFromCard(entry);
         });
-    });
 }
 
 // Öffnet den Eintrag als Modal statt die Seite neu zu laden. Die URL wird trotzdem
@@ -575,6 +695,9 @@ function openEntryFromCard(entry) {
 }
 
 function openEditModal(entry) {
+    clearEntryIdFromUrl();
+    byId("edit-version").value = entry.version;
+    byId("edit-media").value = "";
     const editForm = document.getElementById('edit-form');
     editForm.action = `/edit_entry/${entry.id}`;
     
@@ -586,17 +709,13 @@ function openEditModal(entry) {
     document.getElementById('edit-modal').classList.add('is-active');
 }
 
-function deleteEntryHandler(entryId) {
-    if (confirm("Möchtest du diese wunderschöne Erinnerung wirklich unwiderruflich löschen?")) {
-        fetch(`/delete_entry/${entryId}`, { method: 'DELETE' })
-            .then(res => res.json())
-            .then(data => {
-                if (data.success) {
-                    location.reload();
-                }
-            })
-            .catch(err => console.error("Fehler beim Löschen:", err));
-    }
+async function deleteEntryHandler(entryId) {
+    if (!confirm('Möchtest du diese Erinnerung wirklich löschen?')) return;
+    try {
+        await api('/delete_entry/'+entryId,{method:'DELETE',headers:{'If-Match':'"'+currentSelectedEntry.version+'"'}});
+        clearEntryIdFromUrl();
+        location.reload();
+    } catch (error) { report(error); }
 }
 
 function setupManagementModals() {
@@ -611,23 +730,6 @@ function setupManagementModals() {
     document.getElementById('context-edit')?.addEventListener('click', () => openEditModal(currentSelectedEntry));
     document.getElementById('context-delete')?.addEventListener('click', () => deleteEntryHandler(currentSelectedEntry.id));
 }
-
-// Synchronisiert das Modal mit dem Browser-Verlauf: Zurück-Button schließt das
-// Modal (statt die Seite zu verlassen), Vorwärts öffnet es wieder.
-window.addEventListener('popstate', () => {
-    const requestedEntryId = getEntryIdFromUrl();
-    const modal = document.getElementById('detail-modal');
-
-    if (requestedEntryId) {
-        const requestedEntry = globalEntriesData.find(entry => entry.id === requestedEntryId);
-        if (requestedEntry) {
-            openDetailModal(requestedEntry);
-            return;
-        }
-    }
-
-    modal?.classList.remove('is-active');
-});
 
 function setupTheme() {
     const toggleBtn = document.getElementById('theme-toggle-btn');
@@ -719,49 +821,8 @@ async function registerPushServiceWorker() {
 }
 
 async function syncPushSubscription(subscription) {
-    const payload = {
-        user: window.currentUser || null,
-        subscription: subscription
-    };
-
-    await fetch('/api/subscribe', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        headers: {
-            'Content-Type': 'application/json'
-        }
-    });
-    try {
-        localStorage.setItem(PUSH_VAPID_KEY_STORAGE, VAPID_PUBLIC_KEY);
-    } catch (error) {
-        console.warn('Konnte die Push-Key-Version nicht speichern:', error);
-    }
-    console.log('Push-Abo erfolgreich an Server übertragen.');
-}
-
-async function getCurrentPushSubscription(register) {
-    let subscription = await register.pushManager.getSubscription();
-
-    if (subscription) {
-        try {
-            const storedKey = localStorage.getItem(PUSH_VAPID_KEY_STORAGE);
-            if (!storedKey || storedKey !== VAPID_PUBLIC_KEY) {
-                await subscription.unsubscribe();
-                subscription = null;
-            }
-        } catch (error) {
-            console.warn('Konnte die gespeicherte Push-Key-Version nicht lesen:', error);
-        }
-    }
-
-    if (!subscription) {
-        subscription = await register.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
-        });
-    }
-
-    return subscription;
+    await api('/api/subscribe',{method:'POST',json:{subscription}});
+    localStorage.setItem(PUSH_VAPID_KEY_STORAGE,VAPID_PUBLIC_KEY);
 }
 
 function updatePushStatusUI(status) {
@@ -838,18 +899,8 @@ async function sendTestPushNotification() {
         btn.innerHTML = 'Sendet... <i class="fa-solid fa-spinner fa-spin"></i>';
     }
     try {
-        const response = await fetch('/api/push/test', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            }
-        });
-        const data = await response.json();
-        if (response.ok && data.success) {
-            alert('Test-Benachrichtigung wurde gesendet! Sie sollte in wenigen Sekunden ankommen. 🔔');
-        } else {
-            throw new Error(data.error || 'Request failed');
-        }
+        await api('/api/push/test',{method:'POST'});
+        alert('Test-Benachrichtigung für dieses Gerät vorgemerkt.');
     } catch (err) {
         console.error('Test push error:', err);
         alert('Test-Benachrichtigung fehlgeschlagen. Bitte stelle sicher, dass dein Gerät Internetverbindung hat.');
@@ -871,6 +922,7 @@ async function forceReRegisterPush() {
 
     try {
         if ('serviceWorker' in navigator) {
+            await api('/api/unsubscribe',{method:'POST'});
             const register = await navigator.serviceWorker.ready;
             const subscription = await register.pushManager.getSubscription();
             if (subscription) {
@@ -905,11 +957,11 @@ async function enablePushNotifications() {
     }
 
     try {
-        const register = await registerPushServiceWorker();
         const permission = await Notification.requestPermission();
+        const register = await registerPushServiceWorker();
         if (permission !== 'granted') {
             openPushModal('Ohne erlaubte Benachrichtigungen können wir keine Push-Nachrichten senden. Bitte erlaube Benachrichtigungen in deinen Website-Einstellungen.');
-            updatePushStatusUI('denied');
+            updatePushStatusUI(permission === 'denied' ? 'denied' : 'inactive');
             return;
         }
 
@@ -919,6 +971,7 @@ async function enablePushNotifications() {
         });
 
         await syncPushSubscription(subscription);
+        localStorage.removeItem('push_opt_out');
         closePushModal();
         updatePushStatusUI('active');
         alert('Super! Benachrichtigungen wurden erfolgreich aktiviert. 💕');
@@ -930,6 +983,12 @@ async function enablePushNotifications() {
 }
 
 async function initPushNotifications() {
+    if (/iPad|iPhone|iPod/.test(navigator.userAgent) && !navigator.standalone &&
+        !matchMedia('(display-mode: standalone)').matches) {
+        updatePushStatusUI('ios-not-pwa');
+        return;
+    }
+    if (localStorage.getItem('push_opt_out')) return updatePushStatusUI('inactive');
     if (!canUsePushNotifications()) {
         updatePushStatusUI('unsupported');
         return;
@@ -987,7 +1046,7 @@ async function initPushNotifications() {
         } else {
             updatePushStatusUI('inactive');
             const promptDismissed = localStorage.getItem('push_modal_dismissed');
-            if (!promptDismissed) {
+            if (!promptDismissed && !getEntryIdFromUrl() && !document.querySelector('.modal-overlay.is-active')) {
                 openPushModal('Damit du Benachrichtigungen für neue Erinnerungen und Nachrichten erhältst, aktiviere sie bitte per Klick.');
             }
         }
@@ -997,90 +1056,22 @@ async function initPushNotifications() {
     }
 }
 
-async function sendReminderPush() {
+function sendReminderPush() {
     if (!currentSelectedEntry) return;
+    return sendAction(byId('send-remind-btn'),byId('remind-message'),
+        '/api/remind/'+currentSelectedEntry.id,closeReminderModal);
+}
 
-    const messageInput = document.getElementById('remind-message');
-    const message = messageInput ? messageInput.value.trim() : '';
-
+async function disablePush() {
     try {
-        const response = await fetch(`/api/remind/${currentSelectedEntry.id}`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ message })
-        });
-
-        const data = await response.json();
-        if (!response.ok || !data.success) {
-            throw new Error(data.error || 'Reminder konnte nicht gesendet werden.');
-        }
-
-        closeReminderModal();
-    } catch (error) {
-        console.error('Fehler beim Erinnern:', error);
-        openPushModal('Die Erinnerung konnte nicht gesendet werden. Bitte versuche es noch einmal.');
-    }
-}
-
-let chatUnreadInterval = null;
-let inAppNotificationTimeout = null;
-let currentNotificationUrl = null;
-
-function isChatFocused() {
-    // Check if we're on the chat page
-    return window.location.pathname === '/chat';
-}
-
-function showInAppNotification(title, body, url = '/') {
-    // Don't show in-app notification if chat is focused
-    if (isChatFocused()) {
-        return;
-    }
-
-    const notification = document.getElementById('in-app-notification');
-    const titleEl = document.getElementById('in-app-title');
-    const bodyEl = document.getElementById('in-app-body');
-    
-    if (!notification || !titleEl || !bodyEl) return;
-    
-    titleEl.textContent = title;
-    bodyEl.textContent = body;
-    currentNotificationUrl = url;
-    
-    notification.classList.add('is-visible');
-    
-    // Auto-hide after 5 seconds
-    clearTimeout(inAppNotificationTimeout);
-    inAppNotificationTimeout = setTimeout(() => {
-        notification.classList.remove('is-visible');
-    }, 5000);
-}
-
-function hideInAppNotification() {
-    const notification = document.getElementById('in-app-notification');
-    if (notification) {
-        notification.classList.remove('is-visible');
-    }
-    clearTimeout(inAppNotificationTimeout);
-    currentNotificationUrl = null;
-}
-
-function handleNotificationClick() {
-    if (currentNotificationUrl) {
-        window.location.href = currentNotificationUrl;
-    }
-    hideInAppNotification();
-}
-
-// Listen for messages from service worker
-if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('message', function(event) {
-        if (event.data && event.data.type === 'PUSH_NOTIFICATION') {
-            showInAppNotification(event.data.title, event.data.body, event.data.url);
-        }
-    });
+        await api('/api/unsubscribe',{method:'POST'});
+        localStorage.setItem('push_opt_out','true');
+        const registration = await navigator.serviceWorker.getRegistration();
+        const sub = await registration?.pushManager.getSubscription();
+        await sub?.unsubscribe();
+        updatePushStatusUI('inactive');
+        closePushInfoModal();
+    } catch (error) { report(error); }
 }
 
 // PWA Install Prompt with beforeinstallprompt
@@ -1179,91 +1170,50 @@ function initPWAInstallPrompt() {
 }
 
 async function checkUnreadChatCount() {
-    try {
-        const response = await fetch('/api/chat/unread_count');
-        if (!response.ok) return;
-        const data = await response.json();
-        const count = data.unread_count || 0;
-
-        const desktopBadge = document.getElementById('chat-badge-desktop');
-        const mobileBadge = document.getElementById('chat-badge-mobile');
-
-        if (count > 0) {
-            if (desktopBadge) {
-                desktopBadge.textContent = count;
-                desktopBadge.style.display = 'flex';
-            }
-            if (mobileBadge) {
-                mobileBadge.textContent = count;
-                mobileBadge.style.display = 'flex';
-            }
-        } else {
-            if (desktopBadge) desktopBadge.style.display = 'none';
-            if (mobileBadge) mobileBadge.style.display = 'none';
-        }
-    } catch (error) {
-        console.warn('Konnte Anzahl ungelesener Nachrichten nicht abrufen:', error);
+    const {unread_count: count} = await api('/api/chat/unread_count');
+    for (const badge of document.querySelectorAll('.chat-badge')) {
+        badge.textContent = count > 99 ? '99+' : count;
+        badge.style.display = count ? 'flex' : 'none';
     }
 }
 
-function initChatBadgePolling() {
-    checkUnreadChatCount();
-    chatUnreadInterval = setInterval(checkUnreadChatCount, 5000);
-}
-
-// --- Online-Status des Partners ---------------------------------------
-let presencePingInterval = null;
-
-function updatePresenceUI(isOnline) {
-    const dot = document.getElementById('chat-partner-status');
-    if (!dot) return;
-    dot.classList.toggle('is-online', isOnline);
-    dot.title = isOnline ? 'Gerade online' : 'Gerade nicht online';
+// One request per task at a time. Slow down after failures and suspend hidden tabs.
+function poll(task, interval) {
+    let timer, busy = false, delay = interval;
+    async function run() {
+        clearTimeout(timer);
+        if (document.hidden || busy) return;
+        busy = true;
+        try {
+            await task();
+            delay = interval;
+        } catch (error) {
+            delay = Math.min(delay*2,60000);
+            if (task !== loadChatMessages) report(error);
+        } finally {
+            busy = false;
+            if (!document.hidden) timer = setTimeout(run,delay);
+        }
+    }
+    document.addEventListener('visibilitychange',run);
+    window.addEventListener('online',run);
+    run();
 }
 
 async function pingPresence() {
+    const dot = byId('chat-partner-status');
     try {
-        const response = await fetch('/api/presence/ping', { method: 'POST' });
-        if (!response.ok) return;
-        const data = await response.json();
-        updatePresenceUI(!!data.partner_online);
-    } catch (error) {
-        console.warn('Presence-Ping fehlgeschlagen:', error);
-    }
-}
-
-function initPresence() {
-    if (!window.currentUser) return;
-
-    pingPresence();
-    presencePingInterval = setInterval(pingPresence, 20000);
-
-    // Sofort neu pingen, sobald der Tab wieder aktiv wird (z.B. nach
-    // längerer Inaktivität im Hintergrund), statt bis zu 20s zu warten.
-    // Sobald die Seite versteckt wird (Tab-Wechsel, App minimiert,
-    // Handy gesperrt), sofort "offline" melden statt auf das Timeout zu
-    // warten - sendBeacon funktioniert zuverlässig auch dann noch, wenn
-    // ein normaler fetch()-Request evtl. abgebrochen würde.
-    document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-            pingPresence();
-        } else {
-            signalOffline();
+        const {partner_online: online} = await api('/api/presence/ping',{method:'POST'});
+        if (dot) {
+            dot.classList.toggle('is-online',online === true);
+            dot.title = online === null ? 'Status unbekannt' : online ? 'Gerade online' : 'Gerade nicht online';
         }
-    });
-
-    // Zusätzliches Netz: pagehide feuert zuverlässiger als beforeunload,
-    // z.B. beim Schließen des Tabs oder Wechsel zu einer anderen App auf iOS.
-    window.addEventListener('pagehide', signalOffline);
-}
-
-function signalOffline() {
-    if (!window.currentUser) return;
-    if (navigator.sendBeacon) {
-        navigator.sendBeacon('/api/presence/offline');
-    } else {
-        // Fallback für sehr alte Browser ohne sendBeacon-Support
-        fetch('/api/presence/offline', { method: 'POST', keepalive: true }).catch(() => {});
+    } catch (error) {
+        if (dot) {
+            dot.title = 'Status unbekannt';
+            dot.classList.remove('is-online');
+        }
+        throw error;
     }
 }
 
@@ -1284,21 +1234,24 @@ document.addEventListener('DOMContentLoaded', () => {
     // Set default creation form date to today
     const dateInput = document.getElementById("date");
     if (dateInput) {
-        dateInput.value = new Date().toISOString().split("T")[0];
+        dateInput.value = new Intl.DateTimeFormat('sv-SE',{timeZone:window.appZone}).format(new Date());
     }
 
     setHeroTitle();
     updateCounter();
     setInterval(updateCounter, 60000); 
     
+    setupForms();
+    setupDialogs();
     setupModal();
     setupManagementModals(); 
-    loadEntries();
+    initGallery();
     setupTheme();
     initPushNotifications();
     initChatPage();
-    initChatBadgePolling();
-    initPresence();
+    poll(checkUnreadChatCount,12000);
+    poll(pingPresence,20000);
+    byId('stop-push-btn').onclick = disablePush;
     initBottomNavActiveState();
     initPWAInstallPrompt();
 
@@ -1311,20 +1264,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('send-test-push-btn')?.addEventListener('click', sendTestPushNotification);
     document.getElementById('disable-push-local-btn')?.addEventListener('click', forceReRegisterPush);
     document.getElementById('close-push-info-modal-btn')?.addEventListener('click', closePushInfoModal);
-
-    document.getElementById('in-app-close-btn')?.addEventListener('click', hideInAppNotification);
-    
-    // Make the entire notification clickable
-    const inAppNotification = document.getElementById('in-app-notification');
-    if (inAppNotification) {
-        inAppNotification.addEventListener('click', (e) => {
-            // Don't navigate if clicking the close button
-            if (e.target.closest('#in-app-close-btn')) {
-                return;
-            }
-            handleNotificationClick();
-        });
-    }
 
     document.getElementById('push-modal')?.addEventListener('click', (e) => {
         if (e.target.id === 'push-modal') {
@@ -1343,14 +1282,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
-window.addEventListener('beforeunload', () => {
-    if (chatRefreshInterval) {
-        clearInterval(chatRefreshInterval);
-    }
-    if (chatUnreadInterval) {
-        clearInterval(chatUnreadInterval);
-    }
-    if (presencePingInterval) {
-        clearInterval(presencePingInterval);
+navigator.serviceWorker?.addEventListener('message', event => {
+    if (event.data?.type !== 'REFRESH') return;
+    if (byId('chat-messages')) loadChatMessages().catch(report);
+    if (byId('entries-container')) {
+        loadEntries();
+        if (getEntryIdFromUrl()) restoreDetail();
     }
 });

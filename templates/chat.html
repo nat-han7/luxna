@@ -91,6 +91,8 @@
     }
 
     .chat-bubble {
+        flex-shrink: 0;
+        overflow-wrap: anywhere;
         max-width: min(78%, 640px);
         padding: 0.9rem 1rem;
         border-radius: 18px 18px 18px 6px;
@@ -207,8 +209,7 @@
     #detail-modal,
     #edit-modal,
     #context-menu,
-    #remind-modal,
-    #push-modal {
+    #remind-modal {
         display: none !important;
     }
 
@@ -218,7 +219,7 @@
         }
 
         .chat-shell {
-            height: calc(100vh - 116px);
+            height: calc(100dvh - 165px - env(safe-area-inset-bottom));
             min-height: 0;
         }
 
@@ -257,7 +258,8 @@
             </div>
         </header>
 
-        <div id="chat-messages" class="chat-messages">
+        <button id="chat-older" class="older" hidden>Ältere Nachrichten laden</button>
+        <div id="chat-messages" aria-label="Nachrichten" class="chat-messages">
             <div class="chat-empty">
                 <strong>Noch keine Nachricht</strong>
                 <div>Schick den ersten Gruß oder erinnere direkt an einen gemeinsamen Moment.</div>
@@ -265,7 +267,7 @@
         </div>
 
         <form id="chat-form" class="chat-composer">
-            <textarea id="chat-input" class="form-control chat-input" placeholder="Schreib eine Nachricht..." required></textarea>
+            <textarea id="chat-input" aria-label="Nachricht" maxlength="4000" class="form-control chat-input" placeholder="Schreib eine Nachricht..." required></textarea>
             <div class="chat-toolbar">
                 <div class="chat-actions">
                     <button type="button" id="chat-remind-shortcut" class="btn-submit" style="background: #2f855a;">
@@ -295,7 +297,7 @@
         </div>
         <div class="form-group">
             <label for="chat-remind-message">Nachricht</label>
-            <textarea id="chat-remind-message" class="form-control" rows="4" placeholder="Zum Beispiel: Schau dir diesen Moment nochmal an..."></textarea>
+            <textarea id="chat-remind-message" maxlength="4000" class="form-control" rows="4" placeholder="Zum Beispiel: Schau dir diesen Moment nochmal an..."></textarea>
         </div>
         <button id="chat-send-remind-btn" class="btn-submit" style="width: 100%;">
             Erinnern <i class="fa-solid fa-bell"></i>

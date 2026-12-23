@@ -196,10 +196,10 @@
         
         <div class="gallery-controls">
             <div class="search-container">
-                <input type="text" id="search-input" class="search-input" placeholder="Erinnerungen suchen..." autocomplete="off">
+                <input type="text" id="search-input" maxlength="150" aria-label="Erinnerungen suchen" class="search-input" placeholder="Erinnerungen suchen..." autocomplete="off">
             </div>
             <div class="sort-container">
-                <select id="sort-select" class="sort-select" autocomplete="off">
+                <select id="sort-select" aria-label="Sortierung" class="sort-select" autocomplete="off">
                     <option value="newest">Neueste zuerst</option>
                     <option value="oldest">Älteste zuerst</option>
                 </select>
@@ -251,127 +251,7 @@
                 </div>
             </div>
         </div>
+        <button id="gallery-more" class="btn-submit" hidden>Weitere Momente laden</button>
     </main>
 
-    <script>
-        // Search and sort functionality
-        const searchInput = document.getElementById('search-input');
-        const sortSelect = document.getElementById('sort-select');
-        let searchTimeout;
-
-        const STORAGE_KEY_SEARCH = 'gallery_search';
-        const STORAGE_KEY_SORT = 'gallery_sort';
-
-        // Gespeicherten Zustand wiederherstellen (z.B. nach Öffnen eines Eintrags oder Reload)
-        function restoreGalleryState() {
-            const savedSearch = sessionStorage.getItem(STORAGE_KEY_SEARCH);
-            const savedSort = sessionStorage.getItem(STORAGE_KEY_SORT);
-
-            if (savedSearch !== null) {
-                searchInput.value = savedSearch;
-            }
-            if (savedSort !== null) {
-                sortSelect.value = savedSort;
-            }
-        }
-
-        function loadGalleryEntries() {
-            const container = document.getElementById('entries-container');
-            const searchTerm = searchInput.value.trim();
-            const sortOrder = sortSelect.value;
-
-            // Aktuellen Zustand merken, damit er erhalten bleibt
-            sessionStorage.setItem(STORAGE_KEY_SEARCH, searchTerm);
-            sessionStorage.setItem(STORAGE_KEY_SORT, sortOrder);
-            
-            let url = '/api/entries';
-            const params = new URLSearchParams();
-            
-            if (searchTerm) {
-                params.append('search', searchTerm);
-            }
-            if (sortOrder) {
-                params.append('sort', sortOrder);
-            }
-            
-            if (params.toString()) {
-                url += '?' + params.toString();
-            }
-            
-            fetch(url)
-                .then(res => res.json())
-                .then(data => {
-                    container.innerHTML = '';
-                    globalEntriesData = data.entries;
-
-                    if (data.entries.length === 0) {
-                        container.innerHTML = `<div class="no-results">Keine Erinnerungen gefunden${searchTerm ? ' für "' + escapeHtml(searchTerm) + '"' : ''}.</div>`;
-                        return;
-                    }
-
-                    data.entries.forEach(entry => {
-                        let imgHTML = '';
-                        
-                        if (entry.image_url) {
-                            const placeholderStyle = entry.img_placeholder_str 
-                                ? `style="background-image: url('${entry.img_placeholder_str}'); background-size: cover; filter: blur(10px); transform: scale(1.05); transition: filter 0.6s ease;"` 
-                                : '';
-                            
-                            imgHTML = `
-                            <div class="card-image-wrapper" ${placeholderStyle}>
-                                <img data-src="${entry.image_url}" alt="${escapeHtml(entry.title)}" style="opacity: 0; transition: opacity 0.5s ease; width:100%; height:100%; object-fit:cover;" onload="this.style.opacity='1'; this.parentElement.style.filter='none';" onerror="this.style.opacity='1'; this.parentElement.style.filter='none'; this.classList.add('image-error');">
-                            </div>`;
-                        }
-
-                        const cardHTML = `
-                            <div class="memory-card" data-id="${entry.id}">
-                                ${imgHTML}
-                                <div class="card-content">
-                                    <div class="card-header-flex">
-                                        <h4 class="card-title">${escapeHtml(entry.title)}</h4>
-                                        <div class="card-date-row">
-                                            <span class="card-date">${formatDateForDisplay(entry.date)}</span>
-                                            ${entry.time_ago ? `<span class="card-time-ago">${entry.time_ago}</span>` : ''}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        `;
-                        container.insertAdjacentHTML('beforeend', cardHTML);
-                    });
-
-                    container.querySelectorAll('.card-image-wrapper img').forEach(img => {
-                        if (img.getAttribute('src') && img.complete) {
-                            img.style.opacity = '1';
-                            if (img.parentElement) img.parentElement.style.filter = 'none';
-                        }
-                    });
-
-                    setupLazyLoading();
-                    setupInteractionFeatures();
-                })
-                .catch(err => {
-                    console.error("Fehler beim Laden:", err);
-                    container.innerHTML = `<div class="no-results">Die Erinnerungen konnten gerade nicht geladen werden. Bitte lade die Seite neu.</div>`;
-                });
-        }
-
-        // Debounced search
-        searchInput.addEventListener('input', () => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(loadGalleryEntries, 600);
-        });
-
-        // Sort change
-        sortSelect.addEventListener('change', loadGalleryEntries);
-
-        // pageshow statt direktem Aufruf: feuert zuverlässig NACH der nativen
-        // Formular-Wiederherstellung des Browsers (z.B. beim Zurück-Navigieren
-        // von einem Eintrag), sodass unser Zustand (sessionStorage) das letzte
-        // Wort hat und Dropdown + angezeigte Einträge immer synchron sind.
-        window.addEventListener('pageshow', () => {
-            restoreGalleryState();
-            loadGalleryEntries();
-        });
-    </script>
 {% endblock %}

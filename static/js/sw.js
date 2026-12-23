@@ -1,57 +1,34 @@
-// sw.js - Service Worker für Hintergrund-Push-Nachrichten
-self.addEventListener('push', function(event) {
-    let data = { title: 'Neue Erinnerung!', body: 'Es gibt etwas Neues im Tagebuch! ✨', isTest: false };
+// A visible notification is required even if a window happens to have focus.
+function target(value) {
+    const url = new URL(value || '/', self.location.origin);
+    return url.origin === self.location.origin && ['/','/chat','/gallery'].includes(url.pathname)
+        ? url.href : self.location.origin + '/';
+}
 
-    if (event.data) {
-        try {
-            data = event.data.json();
-        } catch (e) {
-            data.body = event.data.text();
-        }
-    }
-
-    // Check if any client is focused
-    event.waitUntil(
-        clients.matchAll({
-            type: 'window',
-            includeUncontrolled: true
-        }).then(function(clientList) {
-            // Find a focused client
-            let focusedClient = clientList.find(function(client) {
-                return client.focused === true;
-            });
-
-            // If app is focused and it's NOT a test notification, send message to client for in-app notification
-            if (focusedClient && !data.isTest) {
-                focusedClient.postMessage({
-                    type: 'PUSH_NOTIFICATION',
-                    title: data.title,
-                    body: data.body,
-                    url: data.url || '/'
-                });
-                return Promise.resolve();
-            }
-
-            // Otherwise show native notification (or if it's a test notification)
-            const options = {
-                body: data.body,
-                icon: '/static/icons/icon-192.png',
-                badge: '/static/icons/badge-72.png',
-                vibrate: [100, 50, 100],
-                data: {
-                    url: data.url || '/'
-                }
-            };
-
-            return self.registration.showNotification(data.title, options);
-        })
-    );
+self.addEventListener('push', event => {
+    let data;
+    try { data = event.data?.json(); } catch { data = null; }
+    event.waitUntil(self.registration.showNotification(data?.title || 'Luxna', {
+        body: data?.body || 'Es gibt Neuigkeiten.',
+        icon: '/static/favicon/android-chrome-192x192.png',
+        badge: '/static/favicon/android-chrome-192x192.png',
+        tag: data?.tag,
+        data: {url: target(data?.url)}
+    }));
 });
 
-// Bei Klick auf die Benachrichtigung die Seite öffnen
-self.addEventListener('notificationclick', function(event) {
+self.addEventListener('notificationclick', event => {
     event.notification.close();
-    event.waitUntil(
-        clients.openWindow(event.notification.data.url)
-    );
+    event.waitUntil((async () => {
+        const url = target(event.notification.data?.url);
+        const windows = await clients.matchAll({type:'window',includeUncontrolled:true});
+        const exact = windows.find(client => client.url === url);
+        if (exact) {
+            await exact.focus();
+            exact.postMessage({type:'REFRESH'});
+            return;
+        }
+        // Never navigate away from an unfinished draft in another window.
+        return clients.openWindow(url);
+    })());
 });

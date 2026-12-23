@@ -54,7 +54,7 @@
 
     {% if session.get('logged_in') %}
     <!-- Floating button to trigger add entry modal -->
-    <button class="floating-action-btn" id="open-modal-btn">
+    <button class="floating-action-btn" id="open-modal-btn" aria-label="Moment hinzufügen">
         <i class="fa-solid fa-plus"></i>
     </button>
 
@@ -69,21 +69,21 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="form-group">
                     <label for="title">Was haben wir Schönes gemacht?</label>
-                    <input type="text" id="title" name="title" class="form-control" placeholder="Unser spontaner Roadtrip nach..." required>
+                    <input type="text" id="title" name="title" maxlength="200" class="form-control" placeholder="Unser spontaner Roadtrip nach..." required>
                 </div>
                 <div class="form-group">
                     <label for="text">Was willst du niemals vergessen?</label>
-                    <textarea id="text" name="text" class="form-control" rows="4" placeholder="Ich weiß noch genau, wie glücklich wir da waren, weil..." required></textarea>
+                    <textarea id="text" name="text" maxlength="20000" class="form-control" rows="4" placeholder="Ich weiß noch genau, wie glücklich wir da waren, weil..." required></textarea>
                 </div>
                 <div class="form-group">
                     <label for="media">Das schönste Foto dazu</label>
-                    <input type="file" id="media" name="media" class="form-control" accept="image/*,image/heic" required>
+                    <input type="file" id="media" name="media" class="form-control" accept="image/png,image/jpeg,image/gif,image/heic,image/heif,image/webp" required>
                 </div>
                 <div class="form-group">
                     <label for="date">Wann war das?</label>
                     <input type="date" id="date" name="date" class="form-control" style="width:90%;" required>
                 </div>
-                <button type="submit" class="btn-submit">Anderungen speichern <i class="fa-solid fa-heart"></i></button>
+                <button type="submit" class="btn-submit">Moment speichern <i class="fa-solid fa-heart"></i></button>
             </form>
         </div>
     </div>
@@ -121,22 +121,23 @@
             <form id="edit-form" method="POST" enctype="multipart/form-data">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="form-group">
-                    <label for="title">Was haben wir Schönes gemacht?</label>
-                    <input type="text" id="edit-title" name="title" class="form-control" required>
+                    <input type="hidden" name="version" id="edit-version">
+                    <label for="edit-title">Was haben wir Schönes gemacht?</label>
+                    <input type="text" id="edit-title" name="title" maxlength="200" class="form-control" required>
                 </div>
                 <div class="form-group">
                     <label for="edit-text">Was willst du niemals vergessen?</label>
-                    <textarea id="edit-text" name="text" class="form-control" rows="4" required></textarea>
+                    <textarea id="edit-text" name="text" maxlength="20000" class="form-control" rows="4" required></textarea>
                 </div>
                 <div class="form-group">
                     <label for="edit-media">Foto ändern (optional)</label>
-                    <input type="file" id="edit-media" name="media" class="form-control" accept="image/*,image/heic">
+                    <input type="file" id="edit-media" name="media" class="form-control" accept="image/png,image/jpeg,image/gif,image/heic,image/heif,image/webp">
                 </div>
                 <div class="form-group">
                     <label for="edit-date">Wann war das?</label>
                     <input type="date" id="edit-date" name="date" class="form-control" style="width:90%;" required>
                 </div>
-                <button type="submit" class="btn-submit">Anderungen speichern <i class="fa-solid fa-heart"></i></button>
+                <button type="submit" class="btn-submit">Änderungen speichern <i class="fa-solid fa-heart"></i></button>
             </form>
         </div>
     </div>
@@ -159,7 +160,7 @@
             </p>
             <div class="form-group">
                 <label for="remind-message">Nachricht</label>
-                <textarea id="remind-message" class="form-control" rows="4" placeholder="Zum Beispiel: Schau dir mal diesen Moment an..." style="width: 100%;"></textarea>
+                <textarea id="remind-message" maxlength="4000" class="form-control" rows="4" placeholder="Zum Beispiel: Schau dir mal diesen Moment an..." style="width: 100%;"></textarea>
             </div>
             <button id="send-remind-btn" class="btn-submit" style="width: 100%;">
                 Erinnern <i class="fa-solid fa-bell"></i>
@@ -197,6 +198,7 @@
                 <button id="send-test-push-btn" class="btn-submit" style="width: 100%;">
                     Test-Benachrichtigung senden <i class="fa-solid fa-paper-plane"></i>
                 </button>
+                <button id="stop-push-btn" class="btn-submit">Auf diesem Gerät deaktivieren</button>
                 <button id="disable-push-local-btn" class="btn-submit" style="width: 100%; background: var(--soft-grey);">
                     Erneut registrieren <i class="fa-solid fa-arrows-rotate"></i>
                 </button>
@@ -204,21 +206,7 @@
         </div>
     </div>
 
-    <!-- In-App Notification Toast -->
-    <div id="in-app-notification" class="in-app-notification">
-        <div class="in-app-notification-content">
-            <div class="in-app-notification-icon">
-                <i class="fa-solid fa-bell"></i>
-            </div>
-            <div class="in-app-notification-text">
-                <div class="in-app-notification-title" id="in-app-title">Neue Erinnerung!</div>
-                <div class="in-app-notification-body" id="in-app-body">Es gibt etwas Neues im Tagebuch! ✨</div>
-            </div>
-            <button class="in-app-notification-close" id="in-app-close-btn">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-        </div>
-    </div>
+    <div role="status" id="status-message" aria-live="polite"></div>
 
     <!-- PWA Install Button (shown when beforeinstallprompt fires) -->
     <div id="pwa-install-banner" class="pwa-install-banner" style="display: none;">
@@ -231,7 +219,7 @@
                 <div class="pwa-install-banner-subtitle">Für die beste Erfahrung</div>
             </div>
             <button id="pwa-install-btn" class="pwa-install-banner-btn">Installieren</button>
-            <button id="pwa-install-dismiss-btn" class="pwa-install-banner-dismiss">
+            <button id="pwa-install-dismiss-btn" aria-label="Installationshinweis schließen" class="pwa-install-banner-dismiss">
                 <i class="fa-solid fa-xmark"></i>
             </button>
         </div>
@@ -260,6 +248,7 @@
     <script>
         const savedTheme = localStorage.getItem('theme') || 'light';
         document.documentElement.setAttribute('data-theme', savedTheme);
+        window.appZone = {{ app_zone|tojson }};
         window.currentUser = "{{ session.get('user', '') }}";
         window.vapidPublicKey = {{ vapid_public_key|tojson }};
     </script>
