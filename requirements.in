@@ -1,0 +1,8 @@
+Flask
+Pillow
+pi-heif
+supabase
+python-dotenv
+gunicorn
+pywebpush
+flask-limiter
