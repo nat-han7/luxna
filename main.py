@@ -4,23 +4,16 @@ from werkzeug.exceptions import HTTPException
 from datetime import timezone
 from zoneinfo import ZoneInfo
 from postgrest.exceptions import APIError
-from utils import media
+from utils import media, delivery
 from flask import Flask, render_template, request, redirect, url_for, session, jsonify, abort
 import os
-import base64
 import uuid
-from io import BytesIO
 from datetime import datetime
 from datetime import timedelta
 from functools import wraps
-from PIL import Image
 import pi_heif
 from supabase import create_client, Client
 from dotenv import load_dotenv
-from pywebpush import webpush, WebPushException
-import json
-import threading
-from urllib.parse import urlparse
 import time
 from utils.time_helpers import time_ago
 
@@ -194,7 +187,8 @@ def login_target():
 
 
 def schedule():
-    pass
+    if not app.testing:
+        delivery.schedule(supabase,STORAGE_BUCKET,app.logger)
 
 
 @app.context_processor
@@ -501,220 +495,102 @@ def presence_key(username):
     return f"presence_last_seen_{username}"
 
 
-def update_presence(username):
-    try:
-        supabase.table("app_settings").upsert({
-            "key": presence_key(username),
-            "value": datetime.utcnow().isoformat() + "Z",
-        }).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to update presence for {username}: {e}")
-
-
-def get_last_seen(username):
-    try:
-        res = (
-            supabase.table("app_settings")
-            .select("value")
-            .eq("key", presence_key(username))
-            .execute()
-        )
-        if res.data:
-            return res.data[0].get("value")
-    except Exception as e:
-        app.logger.error(f"Failed to read presence for {username}: {e}")
-    return None
-
-
-def clear_presence(username):
-    """Löscht den Presence-Eintrag sofort, statt auf das Timeout zu warten -
-    wird aufgerufen, wenn der Tab/die App aktiv verlassen wird."""
-    try:
-        supabase.table("app_settings").delete().eq("key", presence_key(username)).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to clear presence for {username}: {e}")
-
-
-def is_user_online(username):
-    if not username:
-        return False
-    last_seen = get_last_seen(username)
-    if not last_seen:
-        return False
-    try:
-        last_seen_dt = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
-        now = datetime.now(last_seen_dt.tzinfo)
-        return (now - last_seen_dt).total_seconds() <= PRESENCE_ONLINE_THRESHOLD_SECONDS
-    except Exception as e:
-        app.logger.error(f"Failed to parse presence timestamp for {username}: {e}")
-        return False
-
-
-@app.route("/api/presence/ping", methods=["POST"])
+@app.post("/api/presence/ping")
+@member
 def presence_ping():
-    """Wird vom Frontend regelmäßig aufgerufen: markiert den eingeloggten
-    User als 'online' und liefert gleichzeitig zurück, ob der Partner
-    gerade online ist - spart einen zweiten Request."""
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
+    user=session["user"]
+    supabase.table("app_settings").upsert({
+        "key":presence_key(user),"value":datetime.now(timezone.utc).isoformat()
+    }).execute()
+    rows=(supabase.table("app_settings").select("value").eq("key",presence_key(get_other_user(user))).execute().data)
+    online=False
+    if rows:
+        try:
+            elapsed=datetime.now(timezone.utc)-datetime.fromisoformat(rows[0]["value"])
+            online=0<=elapsed.total_seconds()<=PRESENCE_ONLINE_THRESHOLD_SECONDS
+        except (ValueError,TypeError):
+            online=None
+    schedule()
+    return jsonify(success=True,partner_online=online)
 
-    current_user = session.get("user")
-    partner = get_other_user(current_user)
 
-    update_presence(current_user)
-    partner_online = is_user_online(partner)
-
-    return jsonify({"success": True, "partner_online": partner_online})
-
-
-@app.route("/api/presence/offline", methods=["POST"])
+@app.post("/api/presence/offline")
+@member
 def presence_offline():
-    """Wird per navigator.sendBeacon() beim Verlassen/Verstecken der Seite
-    aufgerufen, damit der Partner sofort 'offline' sieht statt erst nach
-    Ablauf des Presence-Timeouts."""
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    clear_presence(session.get("user"))
-    return jsonify({"success": True})
+    # Earlier clients may still send a beacon. Let the shared heartbeat expire.
+    return jsonify(success=True)
 
 
-def normalize_chat_message_row(row):
-    row = dict(row)
-    row["is_self"] = row.get("sender") == session.get("user")
-    row["is_read"] = bool(row.get("read_at"))
-    if row["is_self"]:
-        row["delivery_status"] = "Gelesen" if row["is_read"] else "Gesendet"
-    else:
-        row["delivery_status"] = ""
-    return row
+def json_body():
+    data=request.get_json(silent=True)
+    if not isinstance(data,dict):
+        abort(400)
+    return data
 
 
-def insert_chat_message(sender, recipient, message, kind="message", entry_id=None, entry_title=None):
-    payload = {
-        "sender": sender,
-        "recipient": recipient,
-        "message": message,
-        "kind": kind,
-    }
-    if entry_id is not None:
-        payload["entry_id"] = entry_id
-    if entry_title:
-        payload["entry_title"] = entry_title
-
-    supabase.table("chat_messages").insert(payload).execute()
-
-
-def mark_chat_messages_read(sender, recipient):
-    try:
-        response = (
-            supabase.table("chat_messages")
-            .select("id, read_at")
-            .eq("sender", sender)
-            .eq("recipient", recipient)
-            .execute()
-        )
-        unread_ids = [row["id"] for row in (response.data or []) if not row.get("read_at")]
-        if not unread_ids:
-            return
-
-        supabase.table("chat_messages").update({
-            "read_at": datetime.utcnow().isoformat() + "Z",
-        }).in_("id", unread_ids).execute()
-    except Exception as e:
-        app.logger.error(f"Failed to mark chat messages read: {e}")
-
-
-@app.route("/api/chat/messages")
+@app.get("/api/chat/messages")
+@member
 def get_chat_messages():
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
+    user=session["user"]
+    partner=get_other_user(user)
+    before,after=number("before"),number("after")
+    if before and after:
+        abort(400)
+    query=(supabase.table("chat_messages")
+           .select("id,created_at,sender,message,kind,entry_id,read_at")
+           .or_(f"and(sender.eq.{user},recipient.eq.{partner}),and(sender.eq.{partner},recipient.eq.{user})"))
+    if before:
+        query=query.lt("id",before)
+    if after:
+        query=query.gt("id",after)
+    rows=query.order("id",desc=not after).limit(51).execute().data
+    messages=rows[:50]
+    if not after:
+        messages.reverse()
+    for row in messages:
+        if row["sender"]==user:
+            row["delivery_status"]="Gelesen" if row["read_at"] else "Gesendet"
+    return jsonify(messages=messages,more=len(rows)>50)
 
-    current_user = session.get("user")
-    partner = get_other_user(current_user)
-    if not partner:
-        return jsonify({"messages": []})
 
-    try:
-        # Filtert direkt in der DB: (sender=A UND recipient=B) ODER (sender=B UND recipient=A)
-        filter_str = f"and(sender.eq.{current_user},recipient.eq.{partner}),and(sender.eq.{partner},recipient.eq.{current_user})"
-        
-        response = (
-            supabase.table("chat_messages")
-            .select("*")
-            .or_(filter_str)
-            .order("created_at", desc=False)
-            .limit(200)
-            .execute()
-        )
-        
-        rows = [normalize_chat_message_row(row) for row in (response.data or [])]
+@app.post("/api/chat/read")
+@member
+def mark_read():
+    ids=json_body().get("ids")
+    if not isinstance(ids,list) or not 1<=len(ids)<=50 or not all(type(i) is int and 0<i<2**63 for i in ids):
+        abort(400)
+    (supabase.table("chat_messages").update({"read_at":datetime.now(timezone.utc).isoformat()})
+        .eq("recipient",session["user"]).eq("sender",get_other_user(session["user"]))
+        .in_("id",ids).is_("read_at","null").execute())
+    return jsonify(success=True)
 
-        if rows:
-            mark_chat_messages_read(partner, current_user)
-    except Exception as e:
-        app.logger.error(f"Failed to fetch chat messages: {e}")
-        rows = []
 
-    return jsonify({"messages": rows})
-
-@app.route("/api/chat/unread_count")
+@app.get("/api/chat/unread_count")
+@member
 def get_unread_chat_count():
-    if not is_logged_in():
-        return jsonify({"unread_count": 0}), 401
-
-    current_user = session.get("user")
-    partner = get_other_user(current_user)
-    if not partner:
-        return jsonify({"unread_count": 0})
-
-    try:
-        response = (
-            supabase.table("chat_messages")
-            .select("id, read_at")
-            .eq("sender", partner)
-            .eq("recipient", current_user)
-            .execute()
-        )
-        unread_count = sum(1 for row in (response.data or []) if not row.get("read_at"))
-        return jsonify({"unread_count": unread_count})
-    except Exception as e:
-        app.logger.error(f"Failed to fetch unread chat count: {e}")
-        return jsonify({"unread_count": 0})
+    user=session["user"]
+    result=(supabase.table("chat_messages").select("id",count="exact",head=True)
+            .eq("recipient",user).eq("sender",get_other_user(user)).is_("read_at","null").execute())
+    return jsonify(unread_count=result.count)
 
 
-@app.route("/api/chat/send", methods=["POST"])
-def send_chat_message():
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    current_user = session.get("user")
-    partner = get_other_user(current_user)
-    if not partner:
-        return jsonify({"error": "Unknown user"}), 400
-
-    payload = request.get_json(silent=True) or {}
-    message = (payload.get("message") or "").strip()
-
-    if not message:
-        return jsonify({"error": "Message is required"}), 400
-
-    try:
-        insert_chat_message(current_user, partner, message, kind="message")
-        threading.Thread(
-            target=send_push_notifications_to_user,
-            args=(
-                partner,
-                f"Neue Nachricht von {current_user.capitalize()}",
-                message,
-                "/chat",
-            ),
-            daemon=True,
-        ).start()
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Failed to send chat message: {e}")
-        return jsonify({"error": "Database error"}), 500
+@app.post("/api/chat/send")
+@app.post("/api/remind/<int:entry_id>")
+@member
+def send_chat_message(entry_id=None):
+    data=json_body()
+    message=data.get("message","")
+    user=session["user"]
+    fields=dict(sender=user,recipient=get_other_user(user),kind="message")
+    if entry_id is not None:
+        entry=entry_by_id(entry_id,"title")
+        fields.update(kind="reminder",entry_id=entry_id,entry_title=entry["title"])
+        if isinstance(message,str) and not message.strip():
+            message=f'Schau dir diesen Moment an: {entry["title"]}'
+    fields["message"]=required_text(message,4000)
+    message_id=insert_once("chat_messages",fields,request_id(data.get("request_id")),"sender")
+    schedule()
+    return jsonify(success=True,id=message_id)
 
 
 def request_id(raw):
@@ -813,225 +689,50 @@ def ping():
     return "OK",200
 
 
-@app.route("/api/subscribe", methods=["POST"])
+@app.post("/api/subscribe")
+@member
 def subscribe():
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    payload = request.get_json(silent=True) or {}
-    subscription_data = payload.get("subscription") or payload
-    current_user = session.get("user") or payload.get("user")
-
-    if not subscription_data:
-        return jsonify({"error": "Invalid subscription data"}), 400
-    if not current_user:
-        return jsonify({"error": "Missing user"}), 400
-
-    endpoint = subscription_data.get("endpoint")
-    if not endpoint:
-        return jsonify({"error": "Invalid subscription endpoint"}), 400
-
-    try:
-        res = supabase.table("push_subscriptions").select("id").eq("endpoint", endpoint).execute()
-
-        if res.data:
-            supabase.table("push_subscriptions").update({
-                "user": current_user,
-                "subscription_data": subscription_data
-            }).eq("endpoint", endpoint).execute()
-        else:
-            supabase.table("push_subscriptions").insert({
-                "user": current_user,
-                "endpoint": endpoint,
-                "subscription_data": subscription_data
-            }).execute()
-        
-        return jsonify({"success": True})
-    except Exception as e:
-        app.logger.error(f"Failed to save subscription: {e}")
-        return jsonify({"error": "Database error"}), 500
+    data=json_body().get("subscription")
+    if not delivery.valid_subscription(data):
+        abort(400)
+    if not VAPID_PUBLIC_KEY or not all(delivery.config()):
+        abort(503)
+    user=session["user"]
+    rows=(supabase.table("push_subscriptions").upsert(
+        {"user":user,"subscription_data":data,"endpoint":data["endpoint"]},
+        on_conflict="endpoint").execute().data)
+    if not rows:
+        abort(503)
+    previous=session.get("device")
+    session["device"]=rows[0]["id"]
+    if previous and previous!=session["device"]:
+        supabase.table("push_subscriptions").delete().eq("user",user).eq("id",previous).execute()
+    return jsonify(success=True)
 
 
-@app.route("/api/push/test", methods=["POST"])
+@app.post("/api/unsubscribe")
+@member
+def unsubscribe():
+    if session.get("device"):
+        supabase.table("push_subscriptions").delete().eq("user",session["user"]).eq("id",session["device"]).execute()
+        session.pop("device",None)
+    return jsonify(success=True)
+
+
+@app.post("/api/push/test")
+@member
+@limiter.limit("5 per minute")
 def test_push_notification():
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    current_user = session.get("user")
-    if not current_user:
-        return jsonify({"error": "Unknown user"}), 400
-
-    threading.Thread(
-        target=send_push_notifications_to_user,
-        args=(
-            current_user,
-            "Test-Benachrichtigung 🔔",
-            f"Hallo {current_user.capitalize()}! Deine Benachrichtigungen funktionieren perfekt. 💕",
-            "/",
-            True,  # isTest flag
-        ),
-        daemon=True,
-    ).start()
-
-    return jsonify({"success": True})
+    if not all(delivery.config()) or not VAPID_PUBLIC_KEY:
+        abort(503)
+    if not session.get("device") or not (supabase.table("push_subscriptions").select("id")
+        .eq("id",session["device"]).eq("user",session["user"]).execute().data):
+        return jsonify(error="Für dieses Gerät ist kein Abo gespeichert."),400
+    supabase.table("push_jobs").insert({"kind":"test","recipient":session["user"],"subscription_id":session["device"]}).execute()
+    schedule()
+    return jsonify(success=True,queued=True),202
 
 
-def send_push_notifications(title, message, url_path="/gallery", isTest=False):
-    if message and len(message) > 120:
-        message = message[:117] + "..."
-    try:
-        # Hole alle aktiven Abos aus der Datenbank
-        res = supabase.table("push_subscriptions").select("*").execute()
-        subscriptions = res.data or []
-    except Exception as e:
-        app.logger.error(f"Failed to fetch subscriptions for push: {e}")
-        return
-
-    vapid_private = os.environ["VAPID_PRIVATE_KEY"]
-
-    # Web Push erwartet bei "sub" eine mailto:-Adresse.
-    vapid_contact = os.environ.get("VAPID_MAILTO", "").strip().strip('"').strip("'")
-    if not vapid_contact:
-        app.logger.error("VAPID_MAILTO is missing; cannot send push notifications.")
-        return
-    if not vapid_contact.startswith("mailto:"):
-        vapid_contact = f"mailto:{vapid_contact}"
-
-    payload = json.dumps({
-        "title": title,
-        "body": message,
-        "url": url_path,
-        "isTest": isTest
-    })
-
-    seen_endpoints = set()
-    for sub in subscriptions:
-        sub_data = sub.get("subscription_data")
-        endpoint = (sub_data or {}).get("endpoint")
-        if not endpoint or endpoint in seen_endpoints:
-            continue
-        seen_endpoints.add(endpoint)
-        parsed_url = urlparse(endpoint)
-        audience = f"{parsed_url.scheme}://{parsed_url.netloc}"
-        vapid_claims = {
-            "sub": vapid_contact,
-            "aud": audience,
-            "exp": int(time.time()) + 12 * 3600
-        }
-        try:
-            webpush(
-                subscription_info=sub_data,
-                data=payload,
-                vapid_private_key=vapid_private,
-                vapid_claims=vapid_claims
-            )
-        except WebPushException as ex:
-            app.logger.error(f"WebPush error: {ex}")
-            # Falls das Abo abgelaufen/ungültig ist (z.B. App deinstalliert), aus DB löschen
-            if ex.response and ex.response.status_code in [410, 404]:
-                supabase.table("push_subscriptions").delete().eq("id", sub.get("id")).execute()
-        except Exception as e:
-            app.logger.error(f"Unexpected push error: {e}")
-
-
-def send_push_notifications_to_user(username, title, message, url_path="/gallery", isTest=False):
-    if message and len(message) > 120:
-        message = message[:117] + "..."
-    try:
-        res = supabase.table("push_subscriptions").select("*").eq("user", username).execute()
-        subscriptions = res.data or []
-    except Exception as e:
-        app.logger.error(f"Failed to fetch user subscriptions for push: {e}")
-        return
-
-    vapid_private = os.environ["VAPID_PRIVATE_KEY"]
-    vapid_contact = os.environ.get("VAPID_MAILTO", "").strip().strip('"').strip("'")
-    if not vapid_contact:
-        app.logger.error("VAPID_MAILTO is missing; cannot send push notifications.")
-        return
-    if not vapid_contact.startswith("mailto:"):
-        vapid_contact = f"mailto:{vapid_contact}"
-
-    vapid_claims = {"sub": vapid_contact}
-    payload = json.dumps({
-        "title": title,
-        "body": message,
-        "url": url_path,
-        "isTest": isTest
-    })
-
-    seen_endpoints = set()
-    for sub in subscriptions:
-        sub_data = sub.get("subscription_data")
-        endpoint = (sub_data or {}).get("endpoint")
-        if not endpoint or endpoint in seen_endpoints:
-            continue
-        seen_endpoints.add(endpoint)
-        try:
-            webpush(
-                subscription_info=sub_data,
-                data=payload,
-                vapid_private_key=vapid_private,
-                vapid_claims=vapid_claims
-            )
-        except WebPushException as ex:
-            app.logger.error(f"WebPush error: {ex}")
-            if ex.response and ex.response.status_code in [410, 404]:
-                supabase.table("push_subscriptions").delete().eq("id", sub.get("id")).execute()
-        except Exception as e:
-            app.logger.error(f"Unexpected push error: {e}")
-
-
-@app.route("/api/remind/<int:entry_id>", methods=["POST"])
-def remind_entry(entry_id):
-    if not is_logged_in():
-        return jsonify({"error": "Unauthorized"}), 401
-
-    current_user = session.get("user")
-    target_user = get_other_user(current_user)
-    if not target_user:
-        return jsonify({"error": "Unknown user"}), 400
-
-    payload = request.get_json(silent=True) or {}
-    custom_message = (payload.get("message") or "").strip()
-
-    try:
-        res = supabase.table("journal_entry").select("*").eq("id", entry_id).execute()
-        if not res.data:
-            return jsonify({"error": "Entry not found"}), 404
-        entry = res.data[0]
-    except Exception as e:
-        app.logger.error(f"Failed to fetch entry for reminder: {e}")
-        return jsonify({"error": "Database error"}), 500
-
-    title = f"{current_user.capitalize()} erinnert dich an einen Moment"
-    body = custom_message if custom_message else f"Schau dir diesen Moment an: {entry.get('title', 'Erinnerung')}"
-    entry_url = f"/gallery?id={entry_id}"
-
-    threading.Thread(
-        target=send_push_notifications_to_user,
-        args=(target_user, title, body, entry_url),
-        daemon=True,
-    ).start()
-
-    try:
-        insert_chat_message(
-            current_user,
-            target_user,
-            body,
-            kind="reminder",
-            entry_id=entry_id,
-            entry_title=entry.get("title"),
-        )
-    except Exception as e:
-        app.logger.error(f"Failed to store reminder in chat: {e}")
-
-    return jsonify({"success": True})
-
-
-# ---------------------------------------------------------------------------
-# Error handling
-# ---------------------------------------------------------------------------
 ERROR_MESSAGES = {
     400: ("Ungültige Anfrage", "Da ist wohl etwas durcheinandergeraten. Versuch es bitte nochmal."),
     401: ("Nicht angemeldet", "Bitte melde dich zuerst an, um diese Seite zu sehen."),
