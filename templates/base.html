@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Unser Memorybook{% endblock %}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='3') }}">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     
     <link rel="icon" href="{{ url_for('static', filename='favicon/favicon.ico', v='2') }}" type="image/x-icon">
@@ -58,6 +58,25 @@
         <i class="fa-solid fa-plus"></i>
     </button>
 
+    {% macro media_field(prefix='') %}
+        <div class="form-group">
+            <label for="{{ prefix }}media">Foto oder Live Photo{% if prefix %} ersetzen (optional){% endif %}</label>
+            <input type="file" id="{{ prefix }}media" name="media" class="form-control" multiple{% if not prefix %} required{% endif %}
+                   accept="image/png,image/jpeg,image/gif,image/heic,image/heif,image/webp,.heic,.heif,video/quicktime,video/mp4,.mov,.mp4,.m4v"
+                   aria-describedby="{{ prefix }}media-tip {{ prefix }}media-status">
+            <details class="live-help" id="{{ prefix }}media-tip">
+                <summary>Wie füge ich ein Live Photo hinzu?</summary>
+                <p>Öffne das Live Photo in der Fotos-App auf dem iPhone. Tippe auf „…“, dann auf „Als Video sichern“. Wähle hier das gespeicherte Video aus.</p>
+                <p>Für das Originalbild kannst du auch Foto und zugehörigen MOV-Clip gemeinsam auswählen. Ein Foto allein bleibt ein Standbild.</p>
+                <p>MOV oder MP4 mit Ton, falls vorhanden · bis 6 Sekunden · insgesamt bis 32 MiB</p>
+            </details>
+            <p class="media-status" role="status" id="{{ prefix }}media-status"></p>
+            {% if prefix %}
+            <label class="remove-motion" hidden><input type="checkbox" name="remove_motion" value="1"> Nur das Standbild behalten</label>
+            {% endif %}
+        </div>
+    {% endmacro %}
+
     <!-- Create Entry Modal -->
     <div class="modal-overlay" id="entry-modal">
         <div class="modal-content">
@@ -75,10 +94,7 @@
                     <label for="text">Was willst du niemals vergessen?</label>
                     <textarea id="text" name="text" maxlength="20000" class="form-control" rows="4" placeholder="Ich weiß noch genau, wie glücklich wir da waren, weil..." required></textarea>
                 </div>
-                <div class="form-group">
-                    <label for="media">Das schönste Foto dazu</label>
-                    <input type="file" id="media" name="media" class="form-control" accept="image/png,image/jpeg,image/gif,image/heic,image/heif,image/webp" required>
-                </div>
+                {{ media_field() }}
                 <div class="form-group">
                     <label for="date">Wann war das?</label>
                     <input type="date" id="date" name="date" class="form-control" style="width:90%;" required>
@@ -129,10 +145,7 @@
                     <label for="edit-text">Was willst du niemals vergessen?</label>
                     <textarea id="edit-text" name="text" maxlength="20000" class="form-control" rows="4" required></textarea>
                 </div>
-                <div class="form-group">
-                    <label for="edit-media">Foto ändern (optional)</label>
-                    <input type="file" id="edit-media" name="media" class="form-control" accept="image/png,image/jpeg,image/gif,image/heic,image/heif,image/webp">
-                </div>
+                {{ media_field('edit-') }}
                 <div class="form-group">
                     <label for="edit-date">Wann war das?</label>
                     <input type="date" id="edit-date" name="date" class="form-control" style="width:90%;" required>
@@ -254,7 +267,7 @@
     </script>
     
     {% if session.get('logged_in') %}
-    <script src="{{ url_for('static', filename='js/index.js', v='2') }}"></script>
+    <script src="{{ url_for('static', filename='js/index.js', v='3') }}"></script>
     {% endif %}
     
     {% block scripts %}{% endblock %}

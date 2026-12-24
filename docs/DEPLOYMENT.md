@@ -1,6 +1,6 @@
 # Luxna · Installation und Betrieb
 
-Die App erfordert Python laut .python-version, die Pakete aus requirements.txt, einen privaten Storage-Bucket und die aktuelle Datenbankmigration. Build mit `pip install -r requirements.txt`, Start mit `gunicorn main:app`. Der Healthcheck /ping prüft den Webprozess. Gunicorn verwendet einen Worker ohne lokalen Steuersocket.
+Die App erfordert Python laut .python-version, die Pakete aus requirements.txt, einen privaten Storage-Bucket und die aktuellen Datenbankmigrationen. Build mit `pip install -r requirements.txt`, Start mit `gunicorn main:app`. Der Healthcheck /ping prüft den Webprozess. Gunicorn verwendet einen Worker ohne lokalen Steuersocket.
 
 ## Vor jeder Produktivänderung
 
@@ -25,13 +25,22 @@ Die App erfordert Python laut .python-version, die Pakete aus requirements.txt, 
 - Ältere Stände mit öffentlichen Bild-URLs sind für einen direkten Rollback ungeeignet. Den Bucket privat lassen. Bei Bedarf im Wartungsmodus die letzte geprüfte, mit dem Schema kompatible Version bereitstellen oder eine Vorwärtskorrektur testen. Wiederherstellung aus Backup nur nach gesonderter Freigabe und Abgleich seitdem hinzugekommener Daten.
 - Erst nach bestätigtem Datenbank-Commit werden ersetzte Pfade zur Bereinigung vorgemerkt. Neue Uploads werden vor dem Speichern registriert. Die DB entfernt diese Vormerkung bei erfolgreicher Verknüpfung. Nach frühestens 24 Stunden prüft die App bei Aktivität den Pfad erneut und entfernt ausschließlich vorgemerkte, unreferenzierte Objekte. Historische Dateien ohne Referenz werden nicht inventarbasiert gelöscht. Es ist kein Papierkorb.
 - Push-Aufträge entstehen je registriertem Gerät in derselben Transaktion wie Nachricht oder Eintrag. Neue Abos erhalten keine älteren Aufträge. Pro Versuch gelten zwei Minuten Reservierung und acht Sekunden Netzwerk-Timeout. Maximal fünf Versuche, eine Stunde Gültigkeit. Ein Prozessabbruch nach Annahme durch den Anbieter kann trotz stabiler Benachrichtigungs-ID eine Doppelzustellung verursachen. Test-Push bestätigt mit 202 nur das Einreihen. Bei fehlender Verbindung zur App kann das Nachholen bis zur nächsten Aktivität ausbleiben. Es gibt keinen dauerlaufenden Zusatzdienst, keine künstlichen Keep-alives und keine neue Termin- oder Serienverwaltung.
-- Die Benachrichtigungen verwenden neutrale Texte und eine sichtbare Systemanzeige auch im Vordergrund. Bei identischem Ziel wird das offene Fenster fokussiert. Für andere Ziele bleibt ein möglicher Entwurf im vorhandenen Fenster erhalten. Offline gibt es Hinweise und Wiederholung, keine dauerhafte lokale Speicherung privater Entwürfe. Die Größenlimits sind 16 MiB je Anfrage und 25 Megapixel je Bild. Animierte Dateien werden verständlich abgelehnt. Fotoausgaben sind JPEG.
+- Die Benachrichtigungen verwenden neutrale Texte und eine sichtbare Systemanzeige auch im Vordergrund. Bei identischem Ziel wird das offene Fenster fokussiert. Für andere Ziele bleibt ein möglicher Entwurf im vorhandenen Fenster erhalten. Offline gibt es Hinweise und Wiederholung, keine dauerhafte lokale Speicherung privater Entwürfe. Für Eintragsformulare mit Medien gelten 32 MiB je Anfrage, sonst 16 MiB. Fotos dürfen bis zu 25 Megapixel haben. Animierte Dateien werden verständlich abgelehnt. Fotoausgaben sind JPEG.
+
+## Live Photos
+
+Auf einem bereits migrierten System nur `supabase/migrations/202612240001_live_photos.sql` vor dem neuen App-Stand anwenden. Die zusätzliche optionale Spalte und der Trigger sind mit dem vorherigen Lesepfad kompatibel. Der private Bucket muss JPEG und MP4 zulassen. Der Webprozess verwendet das im Linux-Wheel von imageio-ffmpeg enthaltene FFmpeg. Keine zusätzlichen Dienste oder externen Konverter.
+
+- In Fotos auf dem iPhone „Als Video sichern“ wählen und den kurzen Clip hochladen. Alternativ ein Foto und die zugehörige MOV-Datei gemeinsam auswählen. Die Auswahl ist manuell. Safari kann bei einer Auswahl aus der Mediathek nur das Standbild bereitstellen. Aus diesem allein lässt sich keine Bewegung wiederherstellen.
+- Luxna speichert eine Webversion als JPEG und MP4. Ein Clip ohne Standbild erhält ein Titelbild aus der Mitte. Unterstützt sind H.264 oder HEVC in MOV oder MP4 bis zu 6 Sekunden und 9 Megapixeln pro Frame. Die Ausgabe verwendet H.264, bis zu 1280 Pixel Kantenlänge und 24 Bilder pro Sekunde. Eine unterstützte Tonspur wird als AAC übernommen. Eingaben werden lokal im temporären Verzeichnis verarbeitet und verworfen. Die Verarbeitung ist zeitbegrenzt und kann bei hoher Last fehlschlagen. Das Original für Apple Fotos separat behalten.
+- Die Galerie lädt den Clip erst nach Antippen über einen 120 Sekunden gültigen signierten Link. Textänderungen behalten beide Teile. Das Ersetzen durch ein Standbild entfernt die Bewegung. „Nur das Standbild behalten“ entfernt den Clip ohne erneuten Fotoupload. Für beide Dateien gilt die verzögerte Bereinigung. Nach dem ersten Live Photo keine alten Schreibpfade mehr einsetzen.
+- Mit einem echten Gerät zusätzlich Hochformat, Ton und Dateiauswahl kontrollieren. Die Browserstrecke verwendet einen synthetischen HEVC-Clip und einen lokalen Ersatz für Storage.
 
 ## Tests und Nachweise
 
 Die vollständige reproduzierbare Befehlsfolge steht in [.github/workflows/test.yml](../.github/workflows/test.yml). Sie läuft bei Pull Requests oder manuell mit PostgreSQL 17 und PostgREST 13.0.7. Kein Zugriff auf produktive Secrets. Sämtliche Tests schreiben und leeren ausschließlich eine eigens dafür bereitgestellte lokale Datenbank. Nie einen produktiven Dienst auf den Testport weiterleiten.
 
-Lokal mit Python 3.12.14 die Pakete aus requirements.txt und separat Playwright installieren. Eine frische PostgreSQL-Instanz mit den Testrollen aus tests/schema.sql und den künstlichen Daten aus tests/fixture.sql einrichten. Danach Migration und tests/check_migration.sql ausführen. PostgREST nur auf 127.0.0.1:55440 mit der lokalen Testinstanz und der dortigen service_role starten. Nach Installation von Chromium aus dem Projektverzeichnis ausführen.
+Lokal mit Python 3.12.14 die Pakete aus requirements.txt und separat Playwright installieren. Eine frische PostgreSQL-Instanz mit den Testrollen aus tests/schema.sql und den künstlichen Daten aus tests/fixture.sql einrichten. Danach alle Migrationen in Dateinamen-Reihenfolge und tests/check_migration.sql ausführen. PostgREST nur auf 127.0.0.1:55440 mit der lokalen Testinstanz und der dortigen service_role starten. Nach Installation von Chromium aus dem Projektverzeichnis ausführen.
 
 ```sh
 export LUXNA_TEST_DATABASE=disposable

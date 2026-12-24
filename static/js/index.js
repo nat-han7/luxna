@@ -22,20 +22,47 @@ function report(error) {
     report.timer = setTimeout(() => target.textContent = '', 9000);
 }
 
+function describeMedia(input) {
+    const files = Array.from(input.files);
+    const videos = files.filter(f => f.type.startsWith('video/') || /\.(mov|mp4|m4v)$/i.test(f.name));
+    const stills = files.length - videos.length;
+    const existing = input.dataset.live === 'true';
+    const remove = input.form.querySelector('.remove-motion');
+    if (remove) {
+        remove.hidden = !existing || !!files.length;
+        if (remove.hidden) remove.querySelector('input').checked = false;
+    }
+    let error = '';
+    if (videos.length > 1 || stills > 1) error = 'Wähle ein Foto, einen Clip oder beides zusammen.';
+    if (files.reduce((sum, f) => sum + f.size, 0) >= 32 * 1024 * 1024) error = 'Bitte wähle kleinere Dateien (insgesamt unter 32 MiB).';
+    input.setCustomValidity(error);
+    const status = byId(input.id + '-status');
+    status.textContent = error || (videos.length
+        ? (stills ? 'Live Photo mit deinem Foto als Titelbild' : 'Live Photo · Das Titelbild entsteht aus dem Clip.')
+        : stills ? (existing ? 'Das neue Foto ersetzt auch den bisherigen Clip.' : 'Standbild · Für Bewegung auch den Clip auswählen.')
+        : '');
+}
+
 function setupForms() {
     for (const form of document.querySelectorAll('#entry-modal form, #edit-form')) {
+        const media = form.elements.media;
+        media.addEventListener('change', () => describeMedia(media));
         form.addEventListener('submit', async event => {
             event.preventDefault();
             const btn = form.querySelector('button[type=submit]');
             if (btn.disabled) return;
             btn.disabled = true;
+            const status = byId(media.id + '-status');
+            status.textContent = 'Moment wird gespeichert …';
             const data = new FormData(form);
             form.dataset.actionId ||= crypto.randomUUID();
             data.set('request_id', form.dataset.actionId);
             try {
                 const saved = await api(form.action, {method:'POST', body:data});
+                if (form.id !== 'edit-form') sessionStorage.removeItem('gallery_search');
                 location.replace('/gallery?id=' + saved.id);
             } catch (error) {
+                describeMedia(media);
                 report(error);
                 btn.disabled = false;
             }
@@ -73,6 +100,7 @@ function setupDialogs() {
             const open = modal.classList.contains('is-active');
             if (open && !document.activeElement.closest('.modal-overlay')) previous = document.activeElement;
             modal.inert = !open;
+            if (!open && modal.id === 'detail-modal') stopMotion();
             const active = document.querySelector('.modal-overlay.is-active');
             for (const section of document.querySelectorAll('body > header, body > main, body > nav, .floating-action-btn, #pwa-install-banner')) {
                 section.inert = !!active;
@@ -86,7 +114,7 @@ function setupDialogs() {
         modal.addEventListener('keydown', e => {
             if (e.key === 'Escape') close.click();
             if (e.key !== 'Tab') return;
-            const controls = [...modal.querySelectorAll('button,input,textarea,select,a[href]')]
+            const controls = [...modal.querySelectorAll('button,input,textarea,select,a[href],summary,video[controls]')]
                 .filter(el => !el.disabled && el.getClientRects().length);
             const first = controls[0], last = controls.at(-1);
             if (e.shiftKey && document.activeElement === first) {
@@ -563,6 +591,12 @@ async function loadEntries(append = false) {
                 }
                 img.onerror = () => { img.alt = 'Foto konnte nicht geladen werden'; };
                 wrapper.append(img);
+                if (entry.motion_url) {
+                    const badge = document.createElement('span');
+                    badge.className = 'live-badge';
+                    badge.textContent = '◉ LIVE';
+                    wrapper.append(badge);
+                }
                 card.append(wrapper);
             }
             card.insertAdjacentHTML('beforeend', `<div class="card-content"><div class="card-header-flex">
@@ -625,6 +659,46 @@ function initGallery() {
     window.addEventListener('popstate',restoreDetail);
 }
 
+function stopMotion() {
+    const video = byId('detail-image-container')?.querySelector('video');
+    if (!video) return;
+    video.onerror = null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    video.remove();
+}
+
+function addMotion(container, img, entry) {
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'live-play';
+    play.textContent = '▶ Live Photo';
+    play.setAttribute('aria-label', 'Live Photo abspielen');
+    container.append(play);
+    play.onclick = () => {
+        const video = document.createElement('video');
+        video.playsInline = true;
+        video.controls = true;
+        video.poster = entry.image_url;
+        video.setAttribute('aria-label', entry.title);
+        video.src = entry.motion_url;
+        play.hidden = img.hidden = true;
+        container.append(video);
+        const restore = failed => {
+            if (!video.isConnected) return;
+            stopMotion();
+            play.hidden = img.hidden = false;
+            play.focus({preventScroll: true});
+            if (failed) report(new Error('Der Clip konnte nicht abgespielt werden. Tippe zum Wiederholen auf Live Photo.'));
+        };
+        video.onended = () => restore(false);
+        video.onerror = () => restore(true);
+        video.focus({preventScroll:true});
+        video.play().catch(() => restore(true));
+    };
+}
+
 function openDetailModal(entry) {
     currentSelectedEntry = entry;
     document.getElementById('detail-title').textContent = entry.title;
@@ -652,12 +726,14 @@ function openDetailModal(entry) {
 
     const imgContainer = document.getElementById('detail-image-container');
     
+    stopMotion();
     imgContainer.replaceChildren();
     if (entry.image_url) {
         const img = new Image();
         img.src = entry.image_url;
         img.alt = entry.title;
         imgContainer.append(img);
+        if (entry.motion_url) addMotion(imgContainer, img, entry);
     }
     document.getElementById('detail-modal').classList.add('is-active');
 }
@@ -722,7 +798,11 @@ function openEntryFromCard(entry) {
 function openEditModal(entry) {
     clearEntryIdFromUrl();
     byId("edit-version").value = entry.version;
-    byId("edit-media").value = "";
+    const input = byId("edit-media");
+    input.value = "";
+    input.dataset.live = String(!!entry.motion_url);
+    input.form.elements.remove_motion.checked = false;
+    describeMedia(input);
     const editForm = document.getElementById('edit-form');
     editForm.action = `/edit_entry/${entry.id}`;
     
