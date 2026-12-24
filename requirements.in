@@ -6,3 +6,4 @@ python-dotenv
 gunicorn
 pywebpush
 flask-limiter
+imageio-ffmpeg

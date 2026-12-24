@@ -1,6 +1,7 @@
 do $$
 begin
   assert (select count(*) from journal_entry where version=1 and title='Legacy' and storage_path='legacy.jpg')=1;
+  assert (select count(*) from luxna_search('Legacy') where motion_path is null)=1;
   assert (select count(*) from chat_messages m join journal_entry j on j.id=m.entry_id)=1;
   assert (select count(*) from push_subscriptions)=1;
   assert (select count(*) from app_settings)=1;

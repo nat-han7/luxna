@@ -182,6 +182,11 @@ def get_maintenance_state(fresh=False):
 
 @app.before_request
 def guard():
+    if (
+        request.endpoint in ("add_entry", "edit_entry")
+        and request.mimetype == "multipart/form-data"
+    ):
+        request.max_content_length = 32 * 1024 * 1024
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         token = request.headers.get("X-CSRF-Token") or request.form.get(
             "csrf_token", ""
@@ -457,7 +462,9 @@ def compute_highlight_score(entry: dict, seed_date: date) -> float:
     return score
 
 
-ENTRY_COLUMNS = "id,title,text,date,storage_path,img_placeholder_str,created_by,version"
+ENTRY_COLUMNS = (
+    "id,title,text,date,storage_path,motion_path,img_placeholder_str,created_by,version"
+)
 APP_ZONE = ZoneInfo(os.getenv("APP_TIMEZONE", "Europe/Berlin"))
 
 
@@ -477,6 +484,11 @@ def number(name, default=None, maximum=2**63 - 1):
 
 def display_entry(entry):
     path = entry.pop("storage_path", None)
+    entry["motion_url"] = (
+        url_for("motion", entry_id=entry["id"], v=entry["version"])
+        if entry.pop("motion_path", None)
+        else None
+    )
     entry["image_url"] = (
         url_for("photo", entry_id=entry["id"], v=entry["version"]) if path else None
     )
@@ -506,7 +518,17 @@ def entry_detail(entry_id):
 @app.get("/api/entries/<int:entry_id>/photo")
 @member
 def photo(entry_id):
-    path = entry_by_id(entry_id, "storage_path")["storage_path"]
+    return signed_media(entry_id, "storage_path")
+
+
+@app.get("/api/entries/<int:entry_id>/motion")
+@member
+def motion(entry_id):
+    return signed_media(entry_id, "motion_path")
+
+
+def signed_media(entry_id, column):
+    path = entry_by_id(entry_id, column)[column]
     if not path:
         abort(404)
     signed = supabase.storage.from_(STORAGE_BUCKET).create_signed_url(path, 120)
@@ -775,11 +797,13 @@ def entry_fields(create):
         text=required_text(request.form.get("text"), 20000),
         date=day,
     )
-    file = request.files.get("media")
-    if file and file.filename:
-        fields.update(media.upload(supabase, STORAGE_BUCKET, file))
+    files = [file for file in request.files.getlist("media") if file.filename]
+    if files:
+        fields.update(media.upload(supabase, STORAGE_BUCKET, files))
     elif create:
-        abort(400, description="Bitte wähle ein Foto.")
+        abort(400, description="Bitte wähle ein Foto oder ein Live Photo.")
+    elif request.form.get("remove_motion") == "1":
+        fields["motion_path"] = None
     return fields
 
 
@@ -956,7 +980,7 @@ ERROR_MESSAGES = {
     ),
     413: (
         "Datei zu groß",
-        "Das Formular darf einschließlich Foto höchstens 16 MiB groß sein. Bitte verkleinere das Bild.",
+        "Bitte verkleinere den Upload. Foto und Live-Clip dürfen zusammen mit dem Formular höchstens 32 MiB groß sein.",
     ),
     429: (
         "Zu viele Versuche",
@@ -996,7 +1020,7 @@ def handle_error(code):
 @app.errorhandler(400)
 def bad_request(e):
     if is_api() and e.description.startswith(
-        ("Das Foto", "Dieses Foto", "Bitte wähle")
+        ("Das Foto", "Dieses Foto", "Bitte wähle", "Das Live Photo")
     ):
         return jsonify(error=e.description), 400
     return handle_error(400)
@@ -1019,7 +1043,7 @@ def not_found(e):
 
 @app.errorhandler(413)
 def request_entity_too_large(e):
-    """Graceful error handler for files exceeding the 16MB limit."""
+    """Graceful error handler for oversized files."""
     return handle_error(413)
 
 
